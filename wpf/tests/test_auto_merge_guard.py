@@ -10,8 +10,8 @@ from auto_merge_guard import evaluate  # noqa: E402
 
 POLICY_PATH = os.environ.get("AGENT_LOOP_POLICY") or os.path.join(HERE, "fixture", ".github", "auto-merge-policy.json")
 POLICY = json.load(open(POLICY_PATH, encoding="utf-8"))
-T = "Assets/FaultTrain/UI/Tests/EditMode/FooTests.cs"
-S = "Assets/FaultTrain/Scripts/Hotspots/HotspotProjection.cs"
+T = "Assets/UI/Tests/EditMode/FooTests.cs"
+S = "Assets/Scripts/Exploration/HotspotView.cs"
 
 
 def f(name, status="modified", **kw):
@@ -37,17 +37,17 @@ class Guard(unittest.TestCase):
         self.assertTrue(blocked(f(T, "added", patch="+[Ignore(\"x\")]")))
 
     def test_denied_paths_block(self):
-        for p in ["Assets/FaultTrain/Scripts/Network/NetworkManager.cs", "Assets/FaultTrain/Scripts/Core/TrainSession.cs",
-                  "Assets/FaultTrain/UI/Main.uxml", "Assets/FaultTrain/Scenes/Boot.unity", "Packages/manifest.json",
+        for p in ["Assets/Scripts/Network/NetworkManager.cs", "Assets/Scripts/Core/TrainingRun.cs",
+                  "Assets/UI/Uxml/Main.uxml", "Assets/Scenes/Boot.unity", "Packages/manifest.json",
                   "ProjectSettings/ProjectSettings.asset", ".github/workflows/editmode-tests.yml", "CLAUDE.md",
-                  "Assets/FaultTrain/Scripts/FaultTrain.asmdef"]:
+                  "Assets/Scripts/FaultTrain.asmdef"]:
             self.assertTrue(blocked(f(p)), p)
 
     def test_unlisted_file_blocks_by_default(self):
         self.assertTrue(blocked(f("tools/design_qa.py")))
 
     def test_rename_and_delete_block(self):
-        self.assertTrue(blocked(f(S, "renamed", previous_filename="Assets/FaultTrain/Scripts/Hotspots/Old.cs")))
+        self.assertTrue(blocked(f(S, "renamed", previous_filename="Assets/Scripts/Exploration/Old.cs")))
         self.assertTrue(blocked(f(S, "removed")))
 
     def test_meta_without_added_pair_blocks(self):
