@@ -1,10 +1,10 @@
-"""quality_gate 판정 규칙 자체 검사: python -I tests/test_quality_gate.py"""
+"""self-check of the quality_gate verdict rules: python -I tests/test_quality_gate.py"""
 import os
 import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # ShalomEng 값의 .agent-loop 고정물
+os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # fixture .agent-loop
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 import quality_gate as qg  # noqa: E402
 
@@ -15,7 +15,7 @@ def review(grade=4, gate="pass", **overrides):
         "ratings": {item: {"quant": grade, "qual": grade, "evidence": "f.cs:1"}
                     for group in qg.RUBRIC.values() for item, *_ in group},
         "gates": {g: {"status": gate, "evidence": "CI run 1"} for g, *_ in qg.GATES},
-        "critical": 0, "criticalEvidence": "검토함",
+        "critical": 0, "criticalEvidence": "reviewed",
     }
     data.update(overrides)
     return data
@@ -45,9 +45,9 @@ class JudgeTests(unittest.TestCase):
 
     def test_na_is_allowed_only_on_marked_gates(self):
         data = review()
-        data["gates"]["state"] = {"status": "na", "evidence": "네트워크 변경 없음"}
+        data["gates"]["state"] = {"status": "na", "evidence": "no network changes"}
         self.assertEqual(qg.judge(data)["verdict"], "approved")
-        data["gates"]["tests"] = {"status": "na", "evidence": "없음"}
+        data["gates"]["tests"] = {"status": "na", "evidence": "none"}
         self.assertEqual(qg.judge(data)["verdict"], "incomplete")
 
     def test_failed_gate_or_critical_blocks_regardless_of_score(self):
@@ -115,7 +115,7 @@ class RubricTests(unittest.TestCase):
         self.assertIn("gates", qg.review_schema()["properties"])
 
 
-CRITERIA = ["A를 한다", "B가 없다"]
+CRITERIA = ["Do A", "No B"]
 
 
 def minimal(status="pass", sha="abc", **checks):
@@ -126,21 +126,21 @@ def minimal(status="pass", sha="abc", **checks):
     return data
 
 
-REVIEWED = {"hard_fails": [], "review": ["다른 조각이 의존한다(s2)"], "criteria": CRITERIA}
+REVIEWED = {"hard_fails": [], "review": ["another slice depends on it (s2)"], "criteria": CRITERIA}
 MACHINE_ONLY = {"hard_fails": [], "review": [], "criteria": CRITERIA}
 
 
 class JudgeMinimalTests(unittest.TestCase):
     def test_every_acceptance_criterion_passing_passes_without_ci(self):
         self.assertEqual(qg.judge_minimal([minimal()], "abc", REVIEWED)["verdict"], "pass")
-        # 조각 PR은 CI를 돌리지 않는다(2026-11-19). 실패한 CI 값이 들어와도 판정에 쓰지 않는다.
+        # Slice PRs do not run CI: a failing CI value passed in is not used in the verdict.
         self.assertEqual(qg.judge_minimal([minimal()], "abc", {**REVIEWED, "ci": "failure"})["verdict"], "pass")
 
     def test_any_failed_criterion_or_machine_fact_fails_and_names_the_criterion(self):
         verdict = qg.judge_minimal([minimal(c2="fail")], "abc", REVIEWED)
         self.assertEqual(verdict["verdict"], "fail")
-        self.assertIn("B가 없다", verdict["failed"][0])
-        self.assertEqual(qg.judge_minimal([minimal()], "abc", {**REVIEWED, "hard_fails": ["순환"]})["verdict"], "fail")
+        self.assertIn("No B", verdict["failed"][0])
+        self.assertEqual(qg.judge_minimal([minimal()], "abc", {**REVIEWED, "hard_fails": ["cycle"]})["verdict"], "fail")
 
     def test_unknown_criterion_missing_reviewer_or_other_commit_is_incomplete(self):
         self.assertEqual(qg.judge_minimal([minimal(c1="unknown")], "abc", REVIEWED)["verdict"], "incomplete")
@@ -149,13 +149,13 @@ class JudgeMinimalTests(unittest.TestCase):
 
     def test_slice_with_no_reason_to_review_merges_on_machine_checks_alone(self):
         self.assertEqual(qg.judge_minimal([], "abc", MACHINE_ONLY)["verdict"], "pass")
-        self.assertEqual(qg.judge_minimal([], "abc", {**MACHINE_ONLY, "hard_fails": ["순환"]})["verdict"], "fail")
+        self.assertEqual(qg.judge_minimal([], "abc", {**MACHINE_ONLY, "hard_fails": ["cycle"]})["verdict"], "fail")
 
     def test_minimal_schema_is_strict_and_asks_one_answer_per_criterion(self):
         schema = qg.minimal_schema(2)
         self.assertFalse(schema["additionalProperties"])
         self.assertEqual(schema["properties"]["checks"]["required"], ["c1", "c2"])
-        self.assertIn("- c2: B가 없다", qg.minimal_text(CRITERIA))
+        self.assertIn("- c2: No B", qg.minimal_text(CRITERIA))
 
 
 if __name__ == "__main__":

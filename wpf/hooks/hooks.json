@@ -1,18 +1,15 @@
 {
-  "description": "AGENT_LOOP_HOME 내보내기, 조각 검사를 통과하지 않은 트리의 git push 막기(루프 저장소의 task/* 브랜치에서만), PR 뒤 CI 실행기 확인(.agent-loop/config.json에 runner.task가 있을 때만)",
+  "description": "Block git push of a tree that has not passed the slice check (only on task/* branches of a loop repository); check the CI runner after a PR (only when runner.task is in .agent-loop/config.json)",
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {"type": "command", "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/scripts/session_env.py\"", "timeout": 10}
-        ]
-      }
-    ],
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell",
         "hooks": [
-          {"type": "command", "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/scripts/slice_check.py\" guard", "timeout": 60}
+          {
+            "type": "command",
+            "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/scripts/slice_check.py\" guard",
+            "timeout": 60
+          }
         ]
       }
     ],
@@ -20,7 +17,12 @@
       {
         "matcher": "Bash",
         "hooks": [
-          {"type": "command", "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure_runner.py\"", "timeout": 90, "statusMessage": "CI 실행기 상태 확인"}
+          {
+            "type": "command",
+            "command": "python -I \"${CLAUDE_PLUGIN_ROOT}/scripts/ensure_runner.py\"",
+            "timeout": 90,
+            "statusMessage": "CI 실행기 상태 확인"
+          }
         ]
       }
     ]

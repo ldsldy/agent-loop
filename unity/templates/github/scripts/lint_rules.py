@@ -1,17 +1,18 @@
-"""줄 린트: 저장소가 교정한 안티패턴(.agent-loop/lint.json)이 새로 생기지 않게 막는다.
+"""Line lint: keeps anti-patterns the repo has corrected (.agent-loop/lint.json) from reappearing.
 
-새것을 먼저 막는다. 그래서 검사는 diff가 더한 줄에만 건다. 옛 위반은 audit로 세어 정리 루프(loop-refactor 스킬)가 치운다.
-판정 코드의 정본은 플러그인 templates/github/scripts/의 이 파일이다. 플러그인 slice_check.py가 가져다 쓰고,
-저장소 .github/scripts/의 것은 loop-init이 넣은 복사본이다. 저장소 CI는 기준 브랜치의 규칙(--rules)으로 PR diff를 검사한다.
+New ones are blocked first, so the check applies only to lines the diff adds. Old violations are counted by audit and removed by the cleanup loop (loop-refactor skill).
+The source of truth for this code is this file in the plugin's templates/github/scripts/. The plugin's slice_check.py imports it,
+and the one in the repo's .github/scripts/ is a copy placed by loop-init. The repo CI checks the PR diff with the base branch's rules (--rules).
 
     git -c core.quotepath=false diff -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ -M <base>...<head> \\
-      | python3 .github/scripts/lint_rules.py new [--rules <lint.json>]      # 위반이 있으면 1
-    python3 .github/scripts/lint_rules.py audit [--json]                      # 저장소 전체의 옛 위반
+      | python3 .github/scripts/lint_rules.py new [--rules <lint.json>]      # 1 if there are violations
+    python3 .github/scripts/lint_rules.py audit [--json]                      # old violations across the whole repo
 
-diff는 위 옵션으로 만든다(DIFF_OPTIONS). 저장소·사용자 git 설정(noprefix, 외부 diff, 색)이 검사를 조용히 끄지 못하게 한다.
-규칙: {"id", "why"(교정 사유), "globs"(경로 글롭 목록, *는 /도 맞춘다), "pattern"(한 줄에 거는 정규식), "message"(대신 할 것),
-"bad", "good", "allow"(선택, {경로 글롭: 이유})}. 예외는 규칙 안에만 둔다. 사용자가 머지하는 lint.json 하나를 조각 검사와 CI가 함께 본다.
-돌 때마다 규칙부터 검사한다. bad에 걸리지 않거나 good에 걸리는 규칙은 막는다고 믿을 수 없어 종료 코드 2로 멈춘다.
+Produce the diff with the options above (DIFF_OPTIONS), so repo or user git settings (noprefix, external diff, color) cannot silently disable the check.
+Rule: {"id", "why" (reason for the correction), "globs" (list of path globs; * also matches /), "pattern" (regex applied to a single line), "message" (what to do instead),
+"bad", "good", "allow" (optional, {path glob: reason}), "in" (optional: "line", the default, or "comments": the pattern is applied
+only to the comment part of a C-style line, '//...' or '/*...', so string literals such as URLs never count)}. Exceptions live only inside the rule. The slice check and CI both read the one lint.json that the user merges.
+Every run checks the rules first. A rule that does not match bad, or matches good, cannot be trusted to block, so it stops with exit code 2.
 """
 import ast
 import fnmatch
@@ -24,10 +25,11 @@ import sys
 RULES_PATH = ".agent-loop/lint.json"
 DIFF_OPTIONS = ["-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-M"]
 TEXT_FIELDS = ("id", "why", "pattern", "message", "bad", "good")
+SCOPES = ("line", "comments")
 
 
 def load_rules(root, path=None):
-    """lint.json의 규칙들. 파일이 없으면 규칙이 없다."""
+    """The rules in lint.json. No file means no rules."""
     path = path or os.path.join(root, RULES_PATH)
     if not os.path.exists(path):
         return []
@@ -36,33 +38,64 @@ def load_rules(root, path=None):
 
 
 def parse_rules(text):
-    """lint.json 본문 → 규칙들. 형식이 틀리면 무엇이 틀렸는지 담은 ValueError."""
+    """lint.json body -> rules. A ValueError saying what is wrong if the format is wrong."""
     try:
         rules = json.loads(text.lstrip("﻿"))["rules"]
     except (ValueError, KeyError, TypeError) as error:
-        raise ValueError(f"{RULES_PATH}를 읽지 못한다: {error!r}") from None
+        raise ValueError(f"cannot read {RULES_PATH}: {error!r}") from None
     if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
-        raise ValueError(f"{RULES_PATH}의 rules는 규칙 객체의 목록이다")
+        raise ValueError(f"rules in {RULES_PATH} must be a list of rule objects")
     for rule in rules:
         name = rule.get("id", "?")
         missing = [field for field in TEXT_FIELDS if not isinstance(rule.get(field), str) or not rule[field]]
         globs, allow = rule.get("globs"), rule.get("allow", {})
         if not isinstance(globs, list) or not globs or not all(isinstance(glob, str) and glob for glob in globs):
-            missing.append("globs(경로 글롭 목록)")
+            missing.append("globs (list of path globs)")
         if not isinstance(allow, dict) or not all(isinstance(why, str) and why.strip() for why in allow.values()):
-            missing.append("allow({경로 글롭: 이유})")
+            missing.append("allow ({path glob: reason})")
+        if rule.get("in", "line") not in SCOPES:
+            missing.append(f"in (one of {', '.join(SCOPES)})")
         if missing:
-            raise ValueError(f"{RULES_PATH} 규칙 {name}: {', '.join(missing)}가 없거나 틀렸다")
+            raise ValueError(f"{RULES_PATH} rule {name}: missing or invalid {', '.join(missing)}")
         try:
             rule["regex"] = re.compile(rule["pattern"])
         except re.error as error:
-            raise ValueError(f"{RULES_PATH} 규칙 {name}: pattern이 정규식이 아니다({error})") from None
+            raise ValueError(f"{RULES_PATH} rule {name}: pattern is not a valid regex ({error})") from None
     return rules
 
 
+def comment(text):
+    """The comment part of a C-style source line ('//...' or '/*...'), skipping string and char literals. None if it has none."""
+    # shortcut: one line at a time, so later lines of a block comment and multi-line strings are not seen; upgrade if block comments appear.
+    i, quote, verbatim = 0, None, False
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == "\\" and not verbatim:
+                i += 1
+            elif char == quote and verbatim and text[i + 1:i + 2] == '"':
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote, verbatim = char, char == '"' and "@" in text[max(0, i - 2):i]
+        elif text.startswith(("//", "/*"), i):
+            return text[i:]
+        i += 1
+    return None
+
+
+def hits(rule, text):
+    if rule.get("in") == "comments":
+        text = comment(text)
+        if text is None:
+            return False
+    return bool(rule["regex"].search(text))
+
+
 def broken(rules):
-    """bad에 걸리지 않거나 good에 걸리는 규칙의 id."""
-    return [rule["id"] for rule in rules if not rule["regex"].search(rule["bad"]) or rule["regex"].search(rule["good"])]
+    """Ids of rules that do not match bad or that match good."""
+    return [rule["id"] for rule in rules if not hits(rule, rule["bad"]) or hits(rule, rule["good"])]
 
 
 def matches(path, globs):
@@ -70,7 +103,7 @@ def matches(path, globs):
 
 
 def header_path(line):
-    """'+++ b/경로' 머리말의 경로. 지운 파일(/dev/null)은 None. 공백이 있으면 git이 끝에 탭을 붙이고, 특수 문자가 있으면 따옴표로 감싼다."""
+    """The path in a '+++ b/path' header. None for a deleted file (/dev/null). git appends a tab if the path has a space and quotes it if it has special characters."""
     path = line[4:].rstrip("\t")
     if path.startswith('"'):
         path = ast.literal_eval(path)
@@ -78,9 +111,9 @@ def header_path(line):
 
 
 def added_lines(diff):
-    """DIFF_OPTIONS로 만든 git diff 출력 → (경로, 새 파일의 줄 번호, 줄). 지운 파일과 머리말은 건너뛴다."""
+    """git diff output made with DIFF_OPTIONS -> (path, line number in the new file, line). Deleted files and headers are skipped."""
     path, number, header = None, 0, False
-    # splitlines는 U+2028 같은 문자에서도 끊어 그 뒤를 놓친다. diff의 줄 끝은 \n뿐이다.
+    # splitlines also breaks at characters like U+2028 and would miss what follows. A diff's only line ending is \n.
     for line in diff.replace("\r\n", "\n").split("\n"):
         if line.startswith("diff --git "):
             header = True
@@ -94,13 +127,13 @@ def added_lines(diff):
 
 
 def violations(rules, lines):
-    """(경로, 줄 번호, 줄)들 중 규칙에 걸리는 것 → (규칙, 경로, 줄 번호, 줄). 규칙의 allow에 맞는 경로는 뺀다."""
+    """Of the (path, line number, line) items, those that hit a rule -> (rule, path, line number, line). Paths matching the rule's allow are left out."""
     return [(rule, path, number, text.strip()) for path, number, text in lines for rule in rules
-            if matches(path, rule["globs"]) and not matches(path, rule.get("allow", {})) and rule["regex"].search(text)]
+            if matches(path, rule["globs"]) and not matches(path, rule.get("allow", {})) and hits(rule, text)]
 
 
 def tracked_lines(root, rules):
-    """저장소 전체에서 어느 규칙이든 걸릴 수 있는 추적 파일의 줄. 작업 트리에 없는 파일과 서브모듈은 건너뛴다."""
+    """Lines of tracked files across the whole repo that any rule could hit. Files missing from the working tree and submodules are skipped."""
     paths = subprocess.run(["git", "-c", "core.quotepath=false", "ls-files"], cwd=root, capture_output=True,
                            text=True, encoding="utf-8", check=True).stdout.splitlines()
     for path in paths:
@@ -127,11 +160,11 @@ def main(argv, root=None):
         return 2
     bad = broken(rules)
     if bad:
-        print(f"규칙이 자기 예시를 맞히지 못한다(bad에 안 걸리거나 good에 걸림): {', '.join(bad)}. 패턴이나 예시를 고친다.")
+        print(f"A rule fails its own examples (does not match bad, or matches good): {', '.join(bad)}. Fix the pattern or the examples.")
         return 2
     if argv == ["new"]:
         found = violations(rules, added_lines(sys.stdin.buffer.read().decode("utf-8", "replace")))
-        print("\n".join(report(found)) if found else f"새 위반 없음(규칙 {len(rules)}개)")
+        print("\n".join(report(found)) if found else f"no new violations ({len(rules)} rules)")
         return 1 if found else 0
     if argv in (["audit"], ["audit", "--json"]) and not rules_path:
         found = violations(rules, tracked_lines(root, rules))
@@ -140,10 +173,10 @@ def main(argv, root=None):
             print(json.dumps(counts, ensure_ascii=False, indent=2))
         else:
             for rule in rules:
-                print(f"{rule['id']}: {sum(1 for r, *_ in found if r is rule)}건 ({rule['why']})")
+                print(f"{rule['id']}: {sum(1 for r, *_ in found if r is rule)} violations ({rule['why']})")
             print("\n".join(report(found)))
         return 0
-    print("사용법: lint_rules.py new [--rules <lint.json>] < diff | audit [--json]")
+    print("usage: lint_rules.py new [--rules <lint.json>] < diff | audit [--json]")
     return 2
 
 

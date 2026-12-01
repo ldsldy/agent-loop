@@ -1,4 +1,4 @@
-"""실행기를 켤지 판정하는 함수 자체 검사: python -I tests/test_ensure_runner.py"""
+"""Self-check of the function that decides whether to start the runner: python -I tests/test_ensure_runner.py"""
 import os
 import sys
 import unittest
@@ -44,7 +44,8 @@ class BusyTests(unittest.TestCase):
 
 class RunnerTaskTests(unittest.TestCase):
     def test_task_comes_from_the_repository_config(self):
-        self.assertEqual(runner_task(), "GitHubActionsRunner-Unity")
+        self.assertEqual(runner_task(os.environ["AGENT_LOOP_ROOT"]), "GitHubActionsRunner-Unity")
+        self.assertIsNone(runner_task(HERE), "a folder with no loop settings")
 
 
 if __name__ == "__main__":

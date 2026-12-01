@@ -1,4 +1,4 @@
-"""조각 검사와 Unity 테스트 고르기·판정 자체 검사: python -I tests/test_slice_check.py"""
+"""Self-check for the slice check and Unity test selection and ruling: python -I tests/test_slice_check.py"""
 import contextlib
 import io
 import json
@@ -44,8 +44,8 @@ def write(root, path, text):
 
 
 def fake_unity(results=PASSED, code=0, log="", calls=None, touch=None, rewrite=None, then=None, seen=None):
-    """Unity 대신 도는 실행기. 명령이 가리키는 결과·로그 파일을 쓰고 종료 코드를 돌려준다.
-    then은 두 번째 실행부터 쓸 (결과, 종료 코드)다. seen은 실행 때마다 작업 트리를 들여다보는 함수다."""
+    """A runner that stands in for Unity. It writes the result and log files the command points at and returns the exit code.
+    then is the (result, exit code) to use from the second run on. seen is a function that inspects the working tree on every run."""
     count = [0]
 
     def runner(cmd):
@@ -67,7 +67,7 @@ def fake_unity(results=PASSED, code=0, log="", calls=None, touch=None, rewrite=N
 
 
 def plan_slice(root, **contract):
-    """상태 파일에 이 조각(task/demo-s1)의 증명 계약을 적는다."""
+    """Write this slice's (task/demo-s1) proof contract into the state file."""
     path = sc.state_path(root, "demo")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as file:
@@ -81,7 +81,7 @@ def read(root, path):
 
 @contextlib.contextmanager
 def slice_repo(branch="task/demo-s1"):
-    """임시 Unity 저장소: origin/loop/demo에서 갈라진 조각 브랜치. EditMode·PlayMode 테스트 폴더와 루프 설정이 있다."""
+    """A temporary Unity repository: a slice branch forked from origin/loop/demo. It has EditMode and PlayMode test folders and the loop config."""
     with tempfile.TemporaryDirectory() as tmp:
         def run(*args):
             return subprocess.run(["git", *args], cwd=tmp, check=True, capture_output=True, text=True).stdout.strip()
@@ -105,6 +105,14 @@ def quiet(call, *args, **kwargs):
     with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
         code = call(*args, **kwargs)
     return code, out.getvalue() + err.getvalue()
+
+
+NO_SHAPE = {"roots": [], "max_depth": 3}
+
+
+def check(root, runner, shape_config=NO_SHAPE, assets_only=lambda paths: False, **kwargs):
+    """sc.check with the shape rules and the assets-only shortcut off unless a test turns them on."""
+    return sc.check(root, is_test, shape_config, assets_only, runner, **kwargs)
 
 
 class ChoosingTests(unittest.TestCase):
@@ -134,7 +142,7 @@ class JudgingTests(unittest.TestCase):
             return ut.judge(mode, code, *paths)
 
     def test_all_passed(self):
-        self.assertEqual(self.judged("EditMode", 0, PASSED), (ut.PASS, ["EditMode 통과 2/2"]))
+        self.assertEqual(self.judged("EditMode", 0, PASSED), (ut.PASS, ["EditMode passed 2/2"]))
 
     def test_failed_case_is_named_with_the_first_line_of_its_message(self):
         status, lines = self.judged("EditMode", 2, FAILED)
@@ -151,10 +159,10 @@ class JudgingTests(unittest.TestCase):
         log = "Assets/A.cs(1,1): error CS1002: ; expected\nnoise\nAssets/A.cs(1,1): error CS1002: ; expected\n"
         status, lines = self.judged(None, 0, log=log)
         self.assertEqual(status, ut.COMPILE)
-        self.assertEqual(lines, ["컴파일: 컴파일 오류 1건", "Assets/A.cs(1,1): error CS1002: ; expected"])
+        self.assertEqual(lines, ["compile: 1 compile errors", "Assets/A.cs(1,1): error CS1002: ; expected"])
 
     def test_compile_only_passes_on_clean_exit(self):
-        self.assertEqual(self.judged(None, 0), (ut.PASS, ["컴파일 통과"]))
+        self.assertEqual(self.judged(None, 0), (ut.PASS, ["Compile passed"]))
 
 
 class TreeTests(unittest.TestCase):
@@ -172,9 +180,9 @@ class TreeTests(unittest.TestCase):
         with slice_repo() as (root, run):
             path, index = os.path.join(root, "Assets/A.cs"), os.path.join(root, ".git", "index")
             before = os.stat(path)
-            os.utime(index, (int(before.st_mtime), int(before.st_mtime)))  # 인덱스를 파일과 같은 초에 쓴 것으로 둔다
-            write(root, "Assets/A.cs", "class B {}\n")  # 크기가 같다
-            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # 같은 초에 고친 것처럼 수정 시각도 같다
+            os.utime(index, (int(before.st_mtime), int(before.st_mtime)))  # Treat the index as written in the same second as the file
+            write(root, "Assets/A.cs", "class B {}\n")  # Same size
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # The modification time is the same too, as if edited in the same second
             self.assertNotEqual(sc.work_tree(root), run("rev-parse", "HEAD^{tree}"))
 
     def test_loop_base_is_the_longest_loop_name_the_task_branch_starts_with(self):
@@ -192,7 +200,7 @@ class CheckTests(unittest.TestCase):
             write(root, "Assets/Tests/EditMode/FooTests.cs", TEST_SOURCE)
             write(root, "Assets/A.cs", "class A { int x; }\n")
             calls = []
-            code, _ = quiet(sc.check, root, is_test, fake_unity(calls=calls))
+            code, _ = quiet(check, root, fake_unity(calls=calls))
             self.assertEqual(code, 0)
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0][calls[0].index("-testPlatform") + 1], "EditMode")
@@ -200,18 +208,18 @@ class CheckTests(unittest.TestCase):
             run("add", "-A")
             run("commit", "-qm", "slice")
             self.assertEqual(quiet(sc.has, root, "HEAD")[0], 0)
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(calls=calls))[0], 0)
-            self.assertEqual(len(calls), 1, "통과한 트리는 Unity를 다시 띄우지 않는다")
+            self.assertEqual(quiet(check, root, fake_unity(calls=calls))[0], 0)
+            self.assertEqual(len(calls), 1, "A tree that passed does not launch Unity again")
             write(root, "Assets/A.cs", "class A { int y; }\n")
             run("commit", "-qam", "more")
-            self.assertEqual(quiet(sc.has, root, "HEAD")[0], 1, "검사 뒤에 바꾼 커밋은 기록이 없다")
+            self.assertEqual(quiet(sc.has, root, "HEAD")[0], 1, "A commit changed after the check has no record")
 
     def test_no_changed_test_checks_compile_only_and_skips_deleted_tests(self):
         with slice_repo() as (root, run):
             write(root, "Assets/A.cs", "class A { int x; }\n")
             os.remove(os.path.join(root, "Assets/Tests/EditMode/OldTests.cs"))
             calls = []
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(calls=calls))[0], 0)
+            self.assertEqual(quiet(check, root, fake_unity(calls=calls))[0], 0)
             self.assertEqual(len(calls), 1)
             self.assertIn("-quit", calls[0])
             self.assertNotIn("-runTests", calls[0])
@@ -220,9 +228,9 @@ class CheckTests(unittest.TestCase):
         with slice_repo() as (root, run):
             write(root, "Assets/Hero.png", "png")
             calls = []
-            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls), assets_only=lambda paths: all(p.endswith(".png") for p in paths))
+            code, text = quiet(check, root, fake_unity(calls=calls), assets_only=lambda paths: all(p.endswith(".png") for p in paths))
             self.assertEqual((code, calls), (0, []))
-            self.assertIn("Unity 실행 생략", text)
+            self.assertIn("Unity run is skipped", text)
             run("add", "-A")
             run("commit", "-qm", "art")
             self.assertEqual(quiet(sc.has, root, "HEAD")[0], 0)
@@ -230,7 +238,7 @@ class CheckTests(unittest.TestCase):
     def test_failing_test_leaves_no_record_and_reports_the_case(self):
         with slice_repo() as (root, run):
             write(root, "Assets/Tests/EditMode/FooTests.cs", TEST_SOURCE)
-            code, text = quiet(sc.check, root, is_test, fake_unity(FAILED, code=2))
+            code, text = quiet(check, root, fake_unity(FAILED, code=2))
             self.assertEqual(code, 1)
             self.assertIn("FaultTrain.Tests.FooTests.Works", text)
             run("add", "-A")
@@ -242,24 +250,24 @@ class CheckTests(unittest.TestCase):
             write(root, "Assets/Tests/EditMode/FooTests.cs", TEST_SOURCE)
             write(root, "Assets/Tests/PlayMode/BarTests.cs", TEST_SOURCE.replace("FooTests", "BarTests"))
             calls = []
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(FAILED, code=2, calls=calls))[0], 1)
+            self.assertEqual(quiet(check, root, fake_unity(FAILED, code=2, calls=calls))[0], 1)
             self.assertEqual(len(calls), 1)
 
     def test_file_made_during_the_run_fails_the_check_and_is_named(self):
         with slice_repo() as (root, _):
             write(root, "Assets/Tests/EditMode/FooTests.cs", TEST_SOURCE)
-            code, text = quiet(sc.check, root, is_test, fake_unity(touch="Assets/Tests/EditMode/FooTests.cs.meta"))
+            code, text = quiet(check, root, fake_unity(touch="Assets/Tests/EditMode/FooTests.cs.meta"))
             self.assertEqual(code, 1)
             self.assertIn("FooTests.cs.meta", text)
 
     def test_tracked_file_rewritten_during_the_run_is_put_back_and_the_check_still_passes(self):
         with slice_repo() as (root, run):
             write(root, "Assets/A.cs", "class A { int x; }\n")
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(rewrite="ProjectSettings/ProjectVersion.txt"))[0], 0)
+            self.assertEqual(quiet(check, root, fake_unity(rewrite="ProjectSettings/ProjectVersion.txt"))[0], 0)
             with open(os.path.join(root, "ProjectSettings/ProjectVersion.txt"), encoding="utf-8") as file:
                 self.assertEqual(file.read(), "m_EditorVersion: 6000.6.8f1\n")
             with open(os.path.join(root, "Assets/A.cs"), encoding="utf-8") as file:
-                self.assertEqual(file.read(), "class A { int x; }\n", "커밋하지 않은 조각의 변경은 그대로다")
+                self.assertEqual(file.read(), "class A { int x; }\n", "The slice's uncommitted changes are left as they were")
             run("add", "-A")
             run("commit", "-qm", "slice")
             self.assertEqual(quiet(sc.has, root, "HEAD")[0], 0)
@@ -267,7 +275,7 @@ class CheckTests(unittest.TestCase):
     def test_outside_a_slice_branch_it_refuses(self):
         with slice_repo("fix/x") as (root, _):
             with self.assertRaises(SystemExit):
-                quiet(sc.check, root, is_test, fake_unity())
+                quiet(check, root, fake_unity())
 
 
 OLD_TEST = "Assets/Tests/EditMode/OldTests.cs"
@@ -276,7 +284,7 @@ NEW_CODE = "Assets/New.cs"
 
 
 class ContractTests(unittest.TestCase):
-    """조각의 증명 계약(kind·guards·retire)과 멈춤 예산."""
+    """The slice's proof contract (kind, guards, retire) and the stop budget."""
 
     def change_slice(self, root):
         plan_slice(root, kind="change", guards=[], retire={})
@@ -290,12 +298,12 @@ class ContractTests(unittest.TestCase):
             before = []
             unity = fake_unity(then=(FAILED, 2), seen=lambda at: before.append(
                 (read(at, "Assets/A.cs"), os.path.exists(os.path.join(at, NEW_CODE)), os.path.exists(os.path.join(at, NEW_TEST)))))
-            code, text = quiet(sc.check, root, is_test, unity)
+            code, text = quiet(check, root, unity)
             self.assertEqual(code, 0, text)
-            self.assertIn("빨강에서 초록", text)
-            self.assertEqual(before[0], ("class A { int x; }\n", True, True), "첫 실행은 구현이 있는 지금 트리다")
-            self.assertEqual(before[1], ("class A {}\n", False, True), "둘째 실행은 구현 전 코드에 테스트만 얹은 것이다")
-            self.assertEqual((read(root, "Assets/A.cs"), read(root, NEW_CODE)), ("class A { int x; }\n", "class New {}\n"), "끝나면 구현이 돌아와 있다")
+            self.assertIn("Red to green", text)
+            self.assertEqual(before[0], ("class A { int x; }\n", True, True), "The first run is the current tree, with the implementation")
+            self.assertEqual(before[1], ("class A {}\n", False, True), "The second run is the pre-implementation code with only the tests laid on")
+            self.assertEqual((read(root, "Assets/A.cs"), read(root, NEW_CODE)), ("class A { int x; }\n", "class New {}\n"), "Afterward the implementation is back")
             run("add", "-A")
             run("commit", "-qm", "slice")
             self.assertEqual(quiet(sc.has, root, "HEAD")[0], 0)
@@ -303,9 +311,9 @@ class ContractTests(unittest.TestCase):
     def test_test_that_also_passes_without_the_change_proves_nothing(self):
         with slice_repo() as (root, _):
             self.change_slice(root)
-            code, text = quiet(sc.check, root, is_test, fake_unity())
+            code, text = quiet(check, root, fake_unity())
             self.assertEqual(code, 1)
-            self.assertIn("구현 전 코드에서도 통과", text)
+            self.assertIn("also pass on the pre-implementation code", text)
             self.assertEqual(read(root, NEW_CODE), "class New {}\n")
 
     def test_code_that_does_not_compile_without_the_change_counts_as_red(self):
@@ -314,23 +322,23 @@ class ContractTests(unittest.TestCase):
             unity = fake_unity(then=(None, 1), log="")
             calls = []
 
-            def runner(cmd):  # 둘째 실행(구현 전)은 컴파일 오류를 로그에 남긴다
+            def runner(cmd):  # The second run (pre-implementation) leaves a compile error in the log
                 calls.append(cmd)
                 done = unity(cmd)
                 if len(calls) == 2:
                     with open(cmd[cmd.index("-logFile") + 1], "w", encoding="utf-8") as file:
                         file.write("Assets/Tests/EditMode/FooTests.cs(3,1): error CS0246: New\n")
                 return done
-            code, text = quiet(sc.check, root, is_test, runner)
+            code, text = quiet(check, root, runner)
             self.assertEqual(code, 0, text)
-            self.assertIn("컴파일되지 않고", text)
+            self.assertIn("does not compile", text)
 
     def test_change_slice_without_a_test_fails_before_unity_starts(self):
         with slice_repo() as (root, _):
             plan_slice(root, kind="change", guards=[], retire={})
             write(root, "Assets/A.cs", "class A { int x; }\n")
             calls = []
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(calls=calls))[0], 1)
+            self.assertEqual(quiet(check, root, fake_unity(calls=calls))[0], 1)
             self.assertEqual(calls, [])
 
     def test_existing_test_outside_the_retire_list_cannot_be_touched(self):
@@ -338,31 +346,31 @@ class ContractTests(unittest.TestCase):
             plan_slice(root, kind="keep", guards=[], retire={})
             write(root, OLD_TEST, TEST_SOURCE.replace("FooTests", "OldTests").replace("Works", "WorksNow"))
             calls = []
-            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls))
+            code, text = quiet(check, root, fake_unity(calls=calls))
             self.assertEqual((code, calls), (1, []))
             self.assertIn(OLD_TEST, text)
-            self.assertIn("판정을 요청", text)
+            self.assertIn("for a ruling", text)
 
     def test_retired_test_may_be_deleted_and_is_named_in_the_record(self):
         with slice_repo() as (root, run):
-            plan_slice(root, kind="keep", guards=[], retire={OLD_TEST: "없앤 Helper 클래스를 검사한다"})
+            plan_slice(root, kind="keep", guards=[], retire={OLD_TEST: "tests the removed Helper class"})
             os.remove(os.path.join(root, OLD_TEST))
             write(root, "Assets/A.cs", "class A { int x; }\n")
-            code, text = quiet(sc.check, root, is_test, fake_unity())
+            code, text = quiet(check, root, fake_unity())
             self.assertEqual(code, 0, text)
-            self.assertIn("물러난 테스트: " + OLD_TEST, text)
+            self.assertIn("Retired tests: " + OLD_TEST, text)
 
     def test_guard_tests_run_untouched_and_cannot_be_changed(self):
         with slice_repo() as (root, _):
             plan_slice(root, kind="keep", guards=[OLD_TEST], retire={})
             write(root, "Assets/A.cs", "class A { int x; }\n")
             calls = []
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(calls=calls))[0], 0)
+            self.assertEqual(quiet(check, root, fake_unity(calls=calls))[0], 0)
             self.assertIn("FaultTrain.Tests.OldTests", calls[0][calls[0].index("-testFilter") + 1])
             write(root, OLD_TEST, TEST_SOURCE)
-            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls))
+            code, text = quiet(check, root, fake_unity(calls=calls))
             self.assertEqual((code, len(calls)), (1, 1))
-            self.assertIn("지킴이", text)
+            self.assertIn("Guard test", text)
 
     def test_shape_rules_fail_before_unity_and_an_allowed_exception_is_recorded(self):
         shape_config = {"roots": ["Assets"], "max_depth": 3}
@@ -371,18 +379,18 @@ class ContractTests(unittest.TestCase):
             write(root, "Assets/ILink.cs", "public interface ILink { void Send(); }\n")
             write(root, "Assets/Link.cs", "public sealed class Link : ILink { public void Send() { } }\n")
             calls = []
-            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls), shape_config=shape_config)
+            code, text = quiet(check, root, fake_unity(calls=calls), shape_config=shape_config)
             self.assertEqual((code, calls), (1, []))
-            self.assertIn("[인터페이스] ILink", text)
-            plan_slice(root, kind="keep", guards=[], retire={}, files=["Assets/ILink.cs", "Assets/Link.cs"], allow={"ILink": "외부 경계: 네트워크"})
-            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls), shape_config=shape_config)
+            self.assertIn("[interface] ILink", text)
+            plan_slice(root, kind="keep", guards=[], retire={}, files=["Assets/ILink.cs", "Assets/Link.cs"], allow={"ILink": "external boundary: network"})
+            code, text = quiet(check, root, fake_unity(calls=calls), shape_config=shape_config)
             self.assertEqual(code, 0, text)
-            self.assertIn("허용된 모양 예외: ILink", text)
+            self.assertIn("Allowed shape exceptions: ILink", text)
 
     def test_added_line_hitting_a_lint_rule_fails_before_unity_unless_the_rule_allows_its_path(self):
-        rule = {"id": "no-suppress", "why": "교정", "globs": ["*.cs"], "pattern": "#pragma warning disable",
-                "message": "원인을 고친다", "bad": "#pragma warning disable CS1", "good": "x();"}
-        for allow, expected in (({}, 1), ({"Assets/A.cs": "외부 생성 코드"}, 0)):
+        rule = {"id": "no-suppress", "why": "correction", "globs": ["*.cs"], "pattern": "#pragma warning disable",
+                "message": "fix the cause", "bad": "#pragma warning disable CS1", "good": "x();"}
+        for allow, expected in (({}, 1), ({"Assets/A.cs": "external generated code"}, 0)):
             with slice_repo() as (root, run):
                 write(root, ".agent-loop/lint.json", json.dumps({"rules": [{**rule, "allow": allow}]}))
                 run("add", "-A")
@@ -391,10 +399,10 @@ class ContractTests(unittest.TestCase):
                 write(root, "Assets/A.cs", "#pragma warning disable CS0618\nclass A {}\n")
                 write(root, ".agent-loop/lint.json", json.dumps({"rules": []}))
                 calls = []
-                code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls))
+                code, text = quiet(check, root, fake_unity(calls=calls))
                 self.assertEqual(code, expected, text)
                 if expected:
-                    self.assertEqual(calls, [], "조각이 lint.json을 비워도 갈라진 지점의 규칙으로 Unity 전에 막는다")
+                    self.assertEqual(calls, [], "Even if the slice empties lint.json, the fork point's rules block it before Unity")
                     self.assertIn("Assets/A.cs" + ":1: [no-suppress]", text)
 
     def test_a_broken_lint_rule_stops_without_counting_a_failed_attempt(self):
@@ -406,7 +414,7 @@ class ContractTests(unittest.TestCase):
             run("update-ref", "refs/remotes/origin/loop/demo", "HEAD")
             write(root, "Assets/A.cs", "class A { int x; }\n")
             with self.assertRaises(SystemExit):
-                quiet(sc.check, root, is_test, fake_unity())
+                quiet(check, root, fake_unity())
             self.assertFalse(os.path.exists(sc.attempts_path(root, "task/demo-s1")))
 
     def test_changing_the_guid_of_an_existing_asset_fails(self):
@@ -417,24 +425,24 @@ class ContractTests(unittest.TestCase):
             run("update-ref", "refs/remotes/origin/loop/demo", "HEAD")
             write(root, "Assets/A.cs.meta", "fileFormatVersion: 2\nguid: bbbb2222\n")
             calls = []
-            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls))
+            code, text = quiet(check, root, fake_unity(calls=calls))
             self.assertEqual((code, calls), (1, []))
             self.assertIn("GUID", text)
             write(root, "Assets/A.cs.meta", "fileFormatVersion: 2\nguid: aaaa1111\nMonoImporter:\n")
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(calls=calls))[0], 0, "GUID가 그대로면 다른 줄은 바뀌어도 된다")
+            self.assertEqual(quiet(check, root, fake_unity(calls=calls))[0], 0, "If the GUID is unchanged, other lines may change")
 
     def test_after_the_budget_of_failures_it_stops_until_told_to_go_again(self):
         with slice_repo() as (root, _):
             write(root, NEW_TEST, TEST_SOURCE)
             calls = []
             for _ in range(sc.BUDGET):
-                self.assertEqual(quiet(sc.check, root, is_test, fake_unity(FAILED, 2, calls=calls))[0], 1)
-            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls))
-            self.assertEqual((code, len(calls)), (1, sc.BUDGET), "예산을 다 쓰면 Unity를 띄우지 않는다")
-            self.assertIn("멈춘다", text)
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(calls=calls), again=True)[0], 0)
+                self.assertEqual(quiet(check, root, fake_unity(FAILED, 2, calls=calls))[0], 1)
+            code, text = quiet(check, root, fake_unity(calls=calls))
+            self.assertEqual((code, len(calls)), (1, sc.BUDGET), "Once the budget is spent, Unity is not launched")
+            self.assertIn("Stop fixing", text)
+            self.assertEqual(quiet(check, root, fake_unity(calls=calls), again=True)[0], 0)
             write(root, NEW_TEST, TEST_SOURCE + "// more\n")
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(FAILED, 2, calls=calls))[0], 1, "통과하면 예산이 다시 찬다")
+            self.assertEqual(quiet(check, root, fake_unity(FAILED, 2, calls=calls))[0], 1, "A pass refills the budget")
             self.assertEqual(len(calls), sc.BUDGET + 2)
 
     def test_check_cut_off_in_the_before_state_is_undone_by_the_next_run(self):
@@ -442,12 +450,12 @@ class ContractTests(unittest.TestCase):
             self.change_slice(root)
             tree = sc.work_tree(root)
             marker = os.path.join(root, ".git", "agent-loop", "restore-tree")
-            with open(marker, "w", encoding="utf-8") as file:  # 폴더는 plan_slice가 만든 상태 파일 옆이다
+            with open(marker, "w", encoding="utf-8") as file:  # The folder is next to the state file plan_slice made
                 file.write(tree)
-            os.remove(os.path.join(root, NEW_CODE))  # 구현 전 상태에서 끊긴 것처럼
+            os.remove(os.path.join(root, NEW_CODE))  # As if interrupted in the pre-implementation state
             write(root, "Assets/A.cs", "class A {}\n")
             write(root, "Assets/Stray.cs.meta", "made by unity\n")
-            self.assertEqual(quiet(sc.check, root, is_test, fake_unity(then=(FAILED, 2)))[0], 0)
+            self.assertEqual(quiet(check, root, fake_unity(then=(FAILED, 2)))[0], 0)
             self.assertEqual((read(root, "Assets/A.cs"), read(root, NEW_CODE)), ("class A { int x; }\n", "class New {}\n"))
             self.assertFalse(os.path.exists(os.path.join(root, "Assets/Stray.cs.meta")))
 
@@ -466,7 +474,7 @@ class GuardTests(unittest.TestCase):
     def test_push_after_a_passing_check_goes_through_even_before_the_commit(self):
         with slice_repo() as (root, _):
             write(root, "Assets/A.cs", "class A { int x; }\n")
-            quiet(sc.check, root, is_test, fake_unity())
+            quiet(check, root, fake_unity())
             self.assertEqual(self.push(root, "git add -A && git commit -m slice && git push")[0], 0)
 
     def test_other_commands_branches_and_repositories_are_left_alone(self):
@@ -488,7 +496,7 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(quiet(sc.guard, {**command, "cwd": root}, ci_busy=lambda: True)[0], 2)
             self.assertEqual(quiet(sc.guard, {**command, "cwd": root}, ci_busy=lambda: False)[0], 0)
             write(root, ".agent-loop/config.json", "{}")
-            self.assertEqual(quiet(sc.guard, {**command, "cwd": root}, ci_busy=lambda: True)[0], 0, "실행기를 쓰지 않는 저장소")
+            self.assertEqual(quiet(sc.guard, {**command, "cwd": root}, ci_busy=lambda: True)[0], 0, "A repository that does not use a runner")
 
     def test_push_is_recognised_with_git_options_before_it(self):
         self.assertTrue(sc.PUSH.search("git -C wt push origin task/x"))

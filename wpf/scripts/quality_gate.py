@@ -1,17 +1,14 @@
-"""품질 리뷰의 채점 공식과 판정. 절차는 loop-review 스킬. 항목·배점·게이트·한도는 저장소의 .agent-loop/rubric.json이다.
+"""Scoring formula and verdicts for quality review. Items, weights, gates, and limits live in the repo's .agent-loop/rubric.json; reviewers and models in models.json.
 
-리뷰는 두 단계다.
-- 최소 리뷰(PR마다): 머지 문은 기계가 지킨다. 늦게 잡으면 비싼 조각만 MINIMAL_REVIEWERS가 그 조각의 수용 기준을 하나씩 대조한다.
-- 상세 리뷰(큰 단위 = 루프 브랜치가 끝났을 때): REQUIRED_REVIEWERS가 평가표 그룹(A 구조 × B 구현·검증 등)을 채점한다.
+- Minimal review (slice PRs): MINIMAL_REVIEWERS check one slice's acceptance criteria, only for slices that are expensive to catch late.
+- Detailed review (a finished loop branch): REQUIRED_REVIEWERS score the rubric groups and gates.
 
-    python -I quality_gate.py --rubric                  # 상세 리뷰 항목·배점·게이트
-    python -I quality_gate.py claude.json codex.json    # 상세 리뷰 판정(리뷰 실행기가 부른다)
+    python -I quality_gate.py --rubric                  # detailed review items, weights, gates
+    python -I quality_gate.py claude.json codex.json    # detailed review verdict (called by the review runner)
 
-리뷰 JSON(schema agent-loop-quality-v1)은 리뷰어 한 명의 채점이다:
-ratings.<id> = {quant: 0~4, qual: 0~4, evidence}, gates.<id> = {status: pass|fail|na|unchecked, evidence},
-critical·criticalEvidence, issues, notes. 과잉 설계는 감점이 아니라 게이트로 본다.
-REQUIRED_REVIEWERS 모두가 대상 커밋(git_sha)을 채점하고 각자 통과해야 승인 가능이다. 평균 내지 않는다.
-채점 공식과 판정 규칙은 이 파일 한 곳에, 리뷰어와 모델은 .agent-loop/models.json에 둔다.
+Review JSON (schema agent-loop-quality-v1) is one reviewer's scoring: ratings.<id> = {quant: 0-4, qual: 0-4, evidence},
+gates.<id> = {status: pass|fail|na|unchecked, evidence}, critical, criticalEvidence, issues, notes.
+Every REQUIRED_REVIEWER must score the target commit (git_sha) and pass to be approvable. Scores are not averaged.
 """
 import argparse
 import json
@@ -24,22 +21,22 @@ from loopconfig import MODELS, RUBRIC as _RUBRIC  # noqa: E402
 
 SCHEMA = "agent-loop-quality-v1"
 PASS_SCORE = _RUBRIC["pass_score"]
-MAX_IMPROVEMENTS = _RUBRIC["max_improvements"]  # 미달 뒤 개선·재채점 반복 한도
+MAX_IMPROVEMENTS = _RUBRIC["max_improvements"]
 REQUIRED_REVIEWERS = tuple(MODELS["review"]["detailed"]["reviewers"])
 MINIMAL_REVIEWERS = tuple(MODELS["review"]["minimal"]["reviewers"])
-# 그룹 → [(id, 이름, 배점, 설명)]
+# group -> [(id, name, weight, hint)]
 RUBRIC = {group: [(i["id"], i["name"], i["weight"], i["hint"]) for i in body["items"]] for group, body in _RUBRIC["groups"].items()}
 GROUP_TITLES = {group: body["title"] for group, body in _RUBRIC["groups"].items()}
-# (id, 이름, 설명, 비대상 허용)
+# (id, name, hint, na allowed)
 GATES = [(g["id"], g["name"], g["hint"], g["allow_na"]) for g in _RUBRIC["gates"]]
 
 _bad_weights = {group: total for group, items in RUBRIC.items() if (total := sum(item[2] for item in items)) != 100}
 if _bad_weights:
-    sys.exit(f".agent-loop/rubric.json: 그룹별 배점 합은 100이어야 합니다: {_bad_weights}")
+    sys.exit(f".agent-loop/rubric.json: the weights in each group must sum to 100: {_bad_weights}")
 
 
 def item_score(weight, rating):
-    """배점 × (정량/4 × 0.6 + 정성/4 × 0.4). 등급이 하나라도 없으면 None(미평가: 0점도 통과도 아님)."""
+    """weight x (quant/4 x 0.6 + qual/4 x 0.4). None if either grade is missing (unrated: neither zero nor a pass)."""
     grades = [rating.get("quant"), rating.get("qual")]
     if not all(isinstance(g, int) and not isinstance(g, bool) and 0 <= g <= 4 for g in grades):
         return None
@@ -66,9 +63,9 @@ def gate_results(review):
 
 
 def judge(review):
-    """상세 리뷰 한 명의 판정: approved(승인 가능) · blocked(차단) · revise(수정 후 재평가) · incomplete(평가·검증 미완료)."""
+    """One detailed reviewer's verdict: approved (approvable), blocked, revise (fix then re-score), incomplete (rating or verification unfinished)."""
     if review.get("schema") != SCHEMA:
-        raise ValueError(f"schema가 {SCHEMA}가 아님: {review.get('schema')!r}")
+        raise ValueError(f"schema is not {SCHEMA}: {review.get('schema')!r}")
     result = {group: group_score(review, group) for group in RUBRIC}
     result["gates"] = gate_results(review)
 
@@ -78,23 +75,23 @@ def judge(review):
     critical = review.get("critical")
     critical_known = isinstance(critical, int) and not isinstance(critical, bool) and critical >= 0
     if critical_known and critical > 0:
-        return verdict("blocked", [f"치명적 결함 {critical}건"])
+        return verdict("blocked", [f"{critical} critical defect(s)"])
     failed = [g["id"] for g in result["gates"] if g["status"] == "fail"]
     if failed:
-        return verdict("blocked", [f"게이트 실패 {failed}"])
+        return verdict("blocked", [f"gate failures {failed}"])
 
     reasons = []
     groups = [(key.upper(), result[key]) for key in RUBRIC]
     for name, group in groups:
         if group["missing"]:
-            reasons.append(f"{name} 미평가 항목 {group['missing']}")
+            reasons.append(f"{name} unrated items {group['missing']}")
         if group["unevidenced"]:
-            reasons.append(f"{name} 근거 없음 {group['unevidenced']}")
+            reasons.append(f"{name} no evidence {group['unevidenced']}")
     if not critical_known or not str(review.get("criticalEvidence", "")).strip():
-        reasons.append("치명적 결함 검토(critical·criticalEvidence) 없음")
+        reasons.append("no critical-defect review (critical, criticalEvidence)")
     unchecked = [g["id"] for g in result["gates"] if not g["ok"]]
     if unchecked:
-        reasons.append(f"미검증 게이트 {unchecked}")
+        reasons.append(f"unverified gates {unchecked}")
     if reasons:
         return verdict("incomplete", reasons)
     low = [f"{name} {group['score']} < {PASS_SCORE}" for name, group in groups if group["score"] < PASS_SCORE]
@@ -102,22 +99,22 @@ def judge(review):
 
 
 def judge_all(reviews, sha, ci="success"):
-    """리뷰어별로 따로 판정하고 모두가 같은 커밋에서 통과해야 승인 가능. 가장 나쁜 판정을 따른다.
-    ci는 실행기가 확인한 그 커밋의 CI 결론이다. 성공이 아니면 점수와 관계없이 차단이다."""
+    """Judge each reviewer separately; all must pass on the same commit to be approvable. The worst verdict wins.
+    ci is the CI conclusion for that commit as checked by the runner. Anything but success blocks regardless of score."""
     per_reviewer, reasons = {}, []
     for review in reviews:
         name = review.get("reviewer")
         if name in per_reviewer:
-            reasons.append(f"리뷰어 {name}의 결과가 둘 이상")
+            reasons.append(f"reviewer {name} has more than one result")
         per_reviewer[name] = judge(review)
         if review.get("git_sha") != sha:
-            reasons.append(f"{name} 리뷰의 git_sha {review.get('git_sha')}가 대상 커밋 {sha}와 다름(무효)")
+            reasons.append(f"{name} review git_sha {review.get('git_sha')} differs from target commit {sha} (invalid)")
     missing = [name for name in REQUIRED_REVIEWERS if name not in per_reviewer]
     if missing:
-        reasons.append(f"리뷰어 없음 {missing}")
+        reasons.append(f"missing reviewers {missing}")
     verdicts = {name: result["verdict"] for name, result in per_reviewer.items()}
     if ci != "success":
-        reasons.append(f"CI 결론 {ci!r}")
+        reasons.append(f"CI conclusion {ci!r}")
     if ci != "success" or "blocked" in verdicts.values():
         overall = "blocked"
     elif reasons or "incomplete" in verdicts.values():
@@ -126,7 +123,7 @@ def judge_all(reviews, sha, ci="success"):
         overall = "revise"
     else:
         overall = "approved"
-    # 의견이 갈리면 설계 에이전트가 근거를 보고 갈린 항목만 재리뷰한다. 근거 없이 미달을 덮어쓰지 않는다.
+    # On disagreement the design agent reads the evidence and re-reviews only the disputed items. A shortfall is never overwritten without evidence.
     return {"verdict": overall, "git_sha": sha, "level": "detailed", "disagreement": len(set(verdicts.values())) > 1,
             "reasons": reasons, "reviewers": per_reviewer}
 
@@ -150,49 +147,49 @@ def criteria_ids(count):
 
 
 def minimal_schema(count):
-    """수용 기준 대조의 출력. 기준마다(c1, c2, …) 지켰는지와 근거를 낸다."""
+    """Output of the acceptance-criteria check. For each criterion (c1, c2, ...), whether it was met, with evidence."""
     check = _strict({"status": {"type": "string", "enum": ["pass", "fail", "unknown"]}, "evidence": {"type": "string"}})
     return _strict({"checks": _strict({item: check for item in criteria_ids(count)}),
                     "issues": {"type": "array", "items": _issue()}, "notes": {"type": "string"}})
 
 
 def judge_minimal(reviews, sha, machine):
-    """최소 리뷰 판정: pass · fail · incomplete. machine은 실행기가 잰 사실이다:
-    {"hard_fails": [...], "review": [리뷰어를 부른 이유...], "criteria": [이 조각의 수용 기준...]}.
-    review가 비면 기계 검사만으로 머지하는 조각이라 리뷰어 결과를 요구하지 않는다. 아니면 수용 기준마다 리뷰어의 pass가 있어야 한다.
-    조각 PR은 CI를 돌리지 않으므로 CI 결론은 보지 않는다(2026-11-19 사용자 결정). 테스트 근거는 조각 검사와 develop PR의 CI가 본다."""
+    """Minimal review verdict: pass, fail, incomplete. machine holds facts measured by the runner:
+    {"hard_fails": [...], "review": [reasons the reviewer was called...], "criteria": [this slice's acceptance criteria...]}.
+    If review is empty the slice merges on machine checks alone, so no reviewer result is required. Otherwise every acceptance criterion needs a reviewer pass.
+    Slice PRs do not run CI, so no CI conclusion is consulted: the slice check covers tests here, and the base branch PR's CI covers them at the end of the loop."""
     reasons, failed = [], []
-    if machine.get("hard_fails"):
-        failed.append(f"증거 명령 hard_fails {machine['hard_fails']}")
-    criteria = machine.get("criteria", []) if machine.get("review") else []
+    if machine["hard_fails"]:
+        failed.append(f"evidence-command hard_fails {machine['hard_fails']}")
+    criteria = machine["criteria"] if machine["review"] else []
     names = [review.get("reviewer") for review in reviews]
     for name in MINIMAL_REVIEWERS if criteria else ():
         if name not in names:
-            reasons.append(f"리뷰어 없음 {name}")
+            reasons.append(f"missing reviewer {name}")
     for review in reviews:
         name = review.get("reviewer")
         if review.get("schema") != SCHEMA or review.get("git_sha") != sha:
-            reasons.append(f"{name} 리뷰의 schema·git_sha가 대상 커밋 {sha}와 맞지 않음(무효)")
+            reasons.append(f"{name} review schema/git_sha does not match target commit {sha} (invalid)")
             continue
         for item, wanted in zip(criteria_ids(len(criteria)), criteria):
             status = review.get("checks", {}).get(item, {}).get("status", "unknown")
             if status == "fail":
                 failed.append(f"{name} {item} {wanted[:80]}")
             elif status != "pass":
-                reasons.append(f"{name} {item} 확인 못 함: {wanted[:80]}")
+                reasons.append(f"{name} {item} could not be confirmed: {wanted[:80]}")
     verdict = "fail" if failed else "incomplete" if reasons else "pass"
     return {"verdict": verdict, "git_sha": sha, "level": "minimal", "failed": failed, "reasons": reasons, "machine": machine}
 
 
 def minimal_text(criteria):
-    lines = ["## 수용 기준 대조 (기준마다 pass·fail·unknown과 근거. 근거는 파일과 줄)"]
+    lines = ["## Acceptance criteria check (per criterion: pass, fail, or unknown, with evidence. Evidence is file and line)"]
     lines += [f"- {item}: {wanted}" for item, wanted in zip(criteria_ids(len(criteria)), criteria)]
-    lines.append("하나라도 fail이면 실패, 확인하지 못한 것(unknown)이 있으면 미완료다. 점수는 매기지 않는다.")
+    lines.append("Any fail means failure; anything you could not confirm (unknown) means incomplete. Do not give scores.")
     return "\n".join(lines)
 
 
 def review_schema():
-    """리뷰어(claude -p --json-schema, codex exec --output-schema)가 내야 할 출력. reviewer·git_sha는 실행기가 붙인다."""
+    """Output a reviewer (claude -p --json-schema, codex exec --output-schema) must produce. The runner adds reviewer and git_sha."""
     rating = _strict({"quant": _grade(), "qual": _grade(), "evidence": {"type": "string"}})
     properties = {
         "ratings": _strict({item: rating for items in RUBRIC.values() for item, *_ in items}),
@@ -207,26 +204,26 @@ def review_schema():
 def rubric_text():
     lines = []
     for group, items in RUBRIC.items():
-        lines.append(f"## {GROUP_TITLES[group]} (100점, {PASS_SCORE}점 이상 통과)")
+        lines.append(f"## {GROUP_TITLES[group]} (100 points, pass at {PASS_SCORE} or above)")
         lines += [f"- {item} {name} [{weight}] {hint}" for item, name, weight, hint in items]
-    lines.append("## 필수 게이트 (status: pass|fail|unchecked, 비대상 na는 표시된 것만)")
-    lines += [f"- {gate} {name}{' [na 허용]' if allow_na else ''}: {hint}" for gate, name, hint, allow_na in GATES]
-    lines.append("항목 점수 = 배점 × (정량/4 × 0.6 + 정성/4 × 0.4). 등급 0~4. 미평가는 0점도 통과도 아니다.")
-    lines.append(f"리뷰어 {', '.join(REQUIRED_REVIEWERS)} 모두가 각자 통과해야 한다. 미달 뒤 개선은 최대 {MAX_IMPROVEMENTS}회.")
+    lines.append("## Required gates (status: pass|fail|unchecked; na only where marked)")
+    lines += [f"- {gate} {name}{' [na allowed]' if allow_na else ''}: {hint}" for gate, name, hint, allow_na in GATES]
+    lines.append("Item score = weight x (quant/4 x 0.6 + qual/4 x 0.4). Grades 0-4. Unrated is neither zero nor a pass.")
+    lines.append(f"Reviewers {', '.join(REQUIRED_REVIEWERS)} must each pass. After a shortfall, at most {MAX_IMPROVEMENTS} improvement rounds.")
     return "\n".join(lines)
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(description="상세 리뷰 판정")
-    parser.add_argument("reviews", nargs="*", help="리뷰어별 채점 결과 JSON")
-    parser.add_argument("--sha", help="대상 커밋. 없으면 현재 HEAD")
-    parser.add_argument("--rubric", action="store_true", help="채점 항목·배점·게이트 출력")
+    parser = argparse.ArgumentParser(description="Detailed review verdict")
+    parser.add_argument("reviews", nargs="*", help="per-reviewer scoring result JSON")
+    parser.add_argument("--sha", help="target commit; defaults to current HEAD")
+    parser.add_argument("--rubric", action="store_true", help="print scoring items, weights, gates")
     args = parser.parse_args(argv)
     if args.rubric:
         print(rubric_text())
         return 0
     if not args.reviews:
-        parser.error("리뷰 JSON이 필요합니다")
+        parser.error("review JSON is required")
     sha = args.sha or subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     reviews = []
     for path in args.reviews:

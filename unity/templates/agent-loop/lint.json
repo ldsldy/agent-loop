@@ -1,3 +1,14 @@
 {
-  "rules": []
+  "rules": [
+    {
+      "id": "comments-why-only",
+      "why": "Agents justify wrong turns in comments, and the next agent copies the workaround. Comments cannot be enforced and go stale.",
+      "in": "comments",
+      "globs": ["*.cs"],
+      "pattern": "^(?!//\\s?WHY: )",
+      "message": "Do not add comments; make the code say it (names, structure). If a reason truly cannot be shown in code, write one line '// WHY: <reason>'. Reviewers check that every WHY is true.",
+      "bad": "timer.Start(); // quick fix: wait a frame so the layout settles",
+      "good": "timer.Start(); // WHY: the framework lays out a new element one frame after it is attached"
+    }
+  ]
 }

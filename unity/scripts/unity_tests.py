@@ -1,6 +1,6 @@
-"""바뀐 Unity 테스트 파일에서 돌릴 테스트를 고르고, batchmode로 돌려 통과·실패를 판정한다. git을 부르지 않는다(테스트 대상).
+"""Pick the tests to run from the changed Unity test files, run them in batchmode, and rule pass or fail. Does not call git (so it is testable).
 
-조각 검사(slice_check.py)가 쓴다. 테스트 파일이 하나도 안 바뀌었으면 컴파일만 확인한다.
+Used by the slice check (slice_check.py). If no test file changed, it only checks that the code compiles.
 """
 import json
 import os
@@ -13,11 +13,11 @@ TEST_MARK = re.compile(r"\[(?:Test|UnityTest|TestCase|TestCaseSource)\b")
 NAMESPACE = re.compile(r"^\s*namespace\s+([\w.]+)", re.M)
 CLASS = re.compile(r"^\s*(?:(?:public|internal|private|protected|sealed|abstract|static|partial)\s+)*class\s+(\w+)", re.M)
 COMPILE_ERROR = re.compile(r"error CS\d+")
-MAX_LINES = 20  # 실패 출력은 구현 세션의 맥락으로 들어간다. 길게 싣지 않는다.
+MAX_LINES = 20  # Failure output goes into the implementation session's context. Do not make it long.
 
 
 def fixtures(source):
-    """테스트 파일 본문 → -testFilter에 넣을 fixture 전체 이름. 테스트 표시가 없는 파일(도우미)은 빈 목록."""
+    """Test file source -> full fixture names for -testFilter. A file with no test marker (a helper) gives an empty list."""
     if not TEST_MARK.search(source):
         return []
     space = NAMESPACE.search(source)
@@ -26,7 +26,7 @@ def fixtures(source):
 
 
 def platform(root, path):
-    """테스트 파일이 속한 asmdef로 EditMode·PlayMode를 가른다. includePlatforms가 Editor뿐이면 EditMode다."""
+    """Tell EditMode from PlayMode by the asmdef the test file belongs to. If includePlatforms is only Editor, it is EditMode."""
     folder = os.path.dirname(path)
     while folder:
         full = os.path.join(root, folder)
@@ -39,7 +39,7 @@ def platform(root, path):
 
 
 def plan(root, paths):
-    """바뀐 테스트 파일 경로들 → {플랫폼: [fixture 전체 이름...]}. 돌릴 테스트가 없으면 빈 dict."""
+    """Changed test file paths -> {platform: [full fixture names...]}. Empty dict if there is nothing to run."""
     chosen = {}
     for path in paths:
         if not path.endswith(".cs"):
@@ -52,15 +52,15 @@ def plan(root, paths):
 
 
 def editor(root):
-    """프로젝트가 쓰는 버전의 Unity 실행 파일."""
-    # shortcut: Unity Hub 기본 설치 경로(Windows)만 본다, 다른 곳에 깐 PC가 생기면 설정으로 뺀다.
+    """The Unity executable of the version the project uses."""
+    # shortcut: only the default Unity Hub install path (Windows) is checked; move it into config if a PC installs elsewhere.
     with open(os.path.join(root, "ProjectSettings", "ProjectVersion.txt"), encoding="utf-8") as file:
         version = re.search(r"m_EditorVersion:\s*(\S+)", file.read()).group(1)
     return rf"C:\Program Files\Unity\Hub\Editor\{version}\Editor\Unity.exe"
 
 
 def command(unity, root, out, mode, names=()):
-    """batchmode 명령. mode가 None이면 컴파일만 확인한다. UI 테스트가 Editor 창을 띄우므로 -nographics를 쓰지 않는다."""
+    """The batchmode command. If mode is None, it only checks compilation. UI tests open an Editor window, so -nographics is not used."""
     base = [unity, "-batchmode", "-projectPath", root, "-logFile", os.path.join(out, f"{mode or 'compile'}.log")]
     if mode is None:
         return base + ["-quit"]
@@ -78,23 +78,23 @@ PASS, FAIL, COMPILE, UNKNOWN = "pass", "fail", "compile", "unknown"
 
 
 def judge(mode, code, results, log):
-    """실행 한 번의 판정 → (상태, 보고 줄들). results·log는 그 실행이 남긴 파일 경로다.
-    상태: PASS, FAIL(테스트가 실패), COMPILE(컴파일 오류), UNKNOWN(테스트를 돌리지 못했거나 필터에 맞는 것이 없음)."""
-    label = mode or "컴파일"
+    """The ruling on one run -> (status, report lines). results and log are the file paths that run left.
+    Status: PASS, FAIL (a test failed), COMPILE (compile error), UNKNOWN (the tests could not run, or nothing matched the filter)."""
+    label = mode or "compile"
     errors = _compile_errors(log)
     if errors:
-        return COMPILE, [f"{label}: 컴파일 오류 {len(errors)}건"] + errors[:MAX_LINES]
+        return COMPILE, [f"{label}: {len(errors)} compile errors"] + errors[:MAX_LINES]
     if mode is None:
-        return (PASS, ["컴파일 통과"]) if code == 0 else (UNKNOWN, [f"컴파일 실패(Unity 종료 코드 {code})"])
+        return (PASS, ["Compile passed"]) if code == 0 else (UNKNOWN, [f"Compile failed (Unity exit code {code})"])
     if not os.path.exists(results):
-        return UNKNOWN, [f"{label}: 결과 파일이 없다(Unity 종료 코드 {code}). 로그를 본다"]
+        return UNKNOWN, [f"{label}: no result file (Unity exit code {code}). Check the log"]
     root = ET.parse(results).getroot()
     total, failed = int(root.get("total", 0)), int(root.get("failed", 0))
     if total == 0:
-        return UNKNOWN, [f"{label}: 필터에 맞는 테스트가 0개다"]
+        return UNKNOWN, [f"{label}: 0 tests match the filter"]
     if code == 0 and failed == 0:
-        return PASS, [f"{label} 통과 {root.get('passed')}/{total}"]
-    lines = [f"{label} 실패 {failed}/{total}(Unity 종료 코드 {code})"]
+        return PASS, [f"{label} passed {root.get('passed')}/{total}"]
+    lines = [f"{label} failed {failed}/{total} (Unity exit code {code})"]
     for case in root.iter("test-case"):
         if case.get("result") == "Failed":
             message = (case.findtext("failure/message") or "").strip().splitlines()
@@ -103,13 +103,13 @@ def judge(mode, code, results, log):
 
 
 def run(root, out, chosen, runner=subprocess.run):
-    """chosen({플랫폼: fixture들})을 차례로 돌린다. 비어 있으면 컴파일만 확인한다. 첫 실패에서 멈춘다 → (상태, 보고 줄들).
-    같은 프로젝트를 두 Unity가 함께 열 수 없어 한 번에 하나만 돈다."""
+    """Run chosen ({platform: fixtures}) in turn. If empty, only check compilation. Stops at the first failure -> (status, report lines).
+    Two Unity instances cannot open the same project at once, so only one runs at a time."""
     unity = editor(root)
     lines = []
     for mode, names in list(chosen.items()) or [(None, ())]:
         results, log = (os.path.join(out, f"{mode or 'compile'}.{kind}") for kind in ("xml", "log"))
-        for stale in (results, log):  # 이번 실행이 못 만들면 옛 결과가 통과처럼 보이는 것을 막는다
+        for stale in (results, log):  # Stops an old result from looking like a pass when this run fails to produce one
             if os.path.exists(stale):
                 os.remove(stale)
         status, report = judge(mode, runner(command(unity, root, out, mode, names)).returncode, results, log)

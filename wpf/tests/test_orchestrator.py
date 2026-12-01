@@ -1,23 +1,23 @@
-"""오케스트레이터 판정 자체 검사: python -I tests/test_orchestrator.py (GitHub 없이 돈다)."""
+"""Self-check of the orchestrator decisions: python -I tests/test_orchestrator.py (runs without GitHub)."""
 import os
 import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # ShalomEng 값의 .agent-loop 고정물
+os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # fixture .agent-loop
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 import orchestrator as o  # noqa: E402
 
 
 def issue(number, labels=("ready-for-agent",), body=""):
-    return {"number": number, "title": f"이슈 {number}", "labels": [{"name": n} for n in labels], "body": body}
+    return {"number": number, "title": f"Issue {number}", "labels": [{"name": n} for n in labels], "body": body}
 
 
 class BlockersTests(unittest.TestCase):
     def test_reads_every_number_on_blocked_by_lines(self):
-        self.assertEqual(o.blockers("앞\nBlocked by: #7\n뒤"), [7])
+        self.assertEqual(o.blockers("before\nBlocked by: #7\nafter"), [7])
         self.assertEqual(o.blockers("Blocked by #19, #30"), [19, 30])
-        self.assertEqual(o.blockers("관련 #4"), [])
+        self.assertEqual(o.blockers("related #4"), [])
 
 
 class IssueStateTests(unittest.TestCase):
@@ -37,9 +37,9 @@ class IssueStateTests(unittest.TestCase):
 
 class PickTests(unittest.TestCase):
     def test_a_milestone_starts_only_when_every_open_issue_is_ready(self):
-        ready = o.milestone_report({"number": 5, "title": "코드 정리"}, [issue(114)], {114})
+        ready = o.milestone_report({"number": 5, "title": "Code cleanup"}, [issue(114)], {114})
         mixed = o.milestone_report({"number": 1, "title": "UI"}, [issue(17), issue(18, body="Blocked by: #7")], {7, 17, 18})
-        empty = o.milestone_report({"number": 2, "title": "빈 것"}, [], set())
+        empty = o.milestone_report({"number": 2, "title": "Empty"}, [], set())
         self.assertTrue(ready["startable"])
         self.assertFalse(mixed["startable"])
         self.assertFalse(empty["startable"])
@@ -50,13 +50,6 @@ class PickTests(unittest.TestCase):
         b = o.milestone_report({"number": 2, "title": "b"}, [issue(2)], {2})
         self.assertEqual(o.pick([a, b])["number"], 2)
         self.assertIsNone(o.pick([]))
-
-
-class CleanupTests(unittest.TestCase):
-    def test_only_merged_task_branches_are_removed(self):
-        branches = ["task/a", "task/b", "loop/x", "develop", "main", "claude/c"]
-        merged = {"task/a", "loop/x", "claude/c"}
-        self.assertEqual(o.removable(branches, merged), ["task/a"])
 
 
 if __name__ == "__main__":

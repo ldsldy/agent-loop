@@ -1,80 +1,80 @@
 ---
 name: loop-refactor
-description: 이미 있는 C# WPF 코드를 모양 규칙에 맞게 정리하는 리팩터링을 계획한다. 고칠 곳을 찾아 루프의 조각 초안으로 바꾼다. "리팩터링", "정리 루프", "구조 정리", "파일이 너무 많다", "폴더를 다시 짜자"일 때 쓴다.
+description: Plan a refactoring that brings existing C# WPF code in line with the shape rules. Find what to fix and turn it into draft slices for the loop. Use for "리팩터링", "정리 루프", "구조 정리", "파일이 너무 많다", "폴더를 다시 짜자" (refactoring, cleanup loop, restructuring, too many files, reorganizing folders).
 ---
 
-# 리팩터링 계획
+# Refactoring plan
 
-리팩터링의 실행은 `loop` 스킬이 한다. 행동을 지키는 조각(`kind: keep`)의 묶음이고, 조각 검사가 조각마다 행동이 그대로인지 확인한다.
-이 스킬은 그 앞 단계다. 무엇을 고칠지 찾고, 목표 모양을 사용자와 정하고, 조각 초안과 이슈로 만든다.
-규칙의 정본은 `loop` 스킬의 "증명 계약"과 "모양 규칙"이다. 아래 `$L`은 `${CLAUDE_PLUGIN_ROOT}/scripts`다.
+The `loop` skill carries out the refactoring. It is a set of behavior-preserving slices (`kind: keep`), and the slice check confirms for each slice that behavior is unchanged.
+This skill is the stage before that. Find what to fix, decide the target shape with the user, and turn it into draft slices and issues. Write everything the user reads in Korean.
+The rules are defined by the "Proof contract" and "Shape rules" in the `loop` skill. `$L` below is `${CLAUDE_PLUGIN_ROOT}/scripts`.
 
-## 1. 고칠 곳 찾기
+## 1. Find what to fix
 
 ```bash
-python -I "$L/shape.py" audit            # 프로젝트 전체에 모양 규칙을 건다. 규칙별 목록
-python -I "$L/shape.py" audit --json     # 조각으로 묶을 때 읽는다
-python -I .github/scripts/lint_rules.py audit [--json]   # 교정한 안티패턴(.agent-loop/lint.json)의 옛 위반. 규칙별 건수와 위치
+python -I "$L/shape.py" audit            # applies the shape rules to the whole project. A list per rule
+python -I "$L/shape.py" audit --json     # read this when grouping into slices
+python -I .github/scripts/lint_rules.py audit [--json]   # old violations of corrected anti-patterns (.agent-loop/lint.json). Count and location per rule
 ```
 
-기계가 내는 목록이 출발점이다. LLM으로 코드를 훑어 고칠 곳을 찾지 않는다.
-`config.shape`가 없으면 먼저 `roots`를 넣는다(`loop-init` 스킬). 목록에 없지만 사용자가 지목한 것(같은 것의 변형인데 상속 없이 반복되는 코드 등)은 따로 받는다.
+The machine's list is the starting point. Do not skim the code with an LLM to find what to fix.
+Take separately anything the user points to that is not on the list (such as code that repeats variants of the same thing without inheritance).
 
-## 2. 목표 모양 정하기
+## 2. Decide the target shape
 
-사용자가 정한다. 초안을 만들어 보여 주고 승인을 받는다.
+The user decides. Make a draft, show it, and get approval.
 
-- **폴더**: 지금 트리와 목표 트리를 나란히 보인다. 위는 영역, 그 아래는 역할, 깊이 3단 이하다. 폴더 이름 목록을 정해 `config.shape.folder_names`에 넣는다.
-  채워진 정도보다 "어디 있을지 이름으로 안다"가 우선이다. 파일이 하나뿐인 폴더도 이름이 맞으면 둔다.
-- **타입 모음**: 여러 곳이 쓰는 enum·struct를 영역마다 어느 파일에 모을지 정한다(예: `Types/PartTypes.cs`).
-- **남길 예외**: 목록 중 일부러 남길 것과 이유를 정한다. 구현이 하나뿐인 인터페이스가 외부 경계(네트워크·파일·시간)인 경우가 그렇다. 조각의 `allow`에 들어간다.
+- **Folders**: show the current tree and the target tree side by side. Area on top, role below it, at most 3 levels deep. Decide the folder name list and put it in `config.shape.folder_names`.
+  "You can tell where it is from the name" matters more than how full a folder is. Keep a folder with a single file if the name fits.
+- **Types files**: decide, per area, which file collects the enums and structs that several places use (for example `Types/PartTypes.cs`).
+- **Exceptions to keep**: decide which items on the list to keep on purpose, and why. An interface with a single implementation at an external boundary (network, files, time) is such a case. They go in the slice's `allow`.
 
-## 3. 테스트 가르기
+## 3. Sort the tests
 
-`loop-test-audit` 스킬의 방법으로 한다. 기계 점검(`audit_tests.py`)을 먼저 돌리고, 고칠 타입을 참조하는 테스트만 읽어 저장소 `CLAUDE.md`의 테스트 규칙으로 둘로 가른다.
+Use the method of the `loop-test-audit` skill. Run the machine audit (`audit_tests.py`) first, read only the tests that reference the types to be fixed, and sort them into two by the test rules in the repository `CLAUDE.md`.
 
-- **지킴이**: 공개된 입구로 행동을 확인하는 테스트. 조각의 `guards`가 된다. 리팩터링 뒤에도 고치지 않은 채 통과해야 한다.
-- **물러날 테스트**: 없애거나 합칠 구조(클래스·필드·호출 순서)를 검사하는 테스트. 조각의 `retire`에 이유와 함께 들어간다.
-  물러나면 spec이 요구하는 행동을 확인하는 테스트가 사라지는 경우, 공개된 입구로 확인하는 대체 테스트를 같은 조각에 넣는다.
+- **Guard tests**: tests that check behavior through the public entry point. They become the slice's `guards`. They must pass after the refactoring, unmodified.
+- **Tests to retire**: tests that check structure that will be removed or merged (classes, fields, call order). They go in the slice's `retire` with a reason.
+  If retiring one would remove a test that checks behavior the spec requires, put a replacement test that checks through the public entry point in the same slice.
 
-지킴이가 하나도 없는 영역은 리팩터링 전에 행동 테스트를 먼저 쓰는 조각을 앞에 둔다(`kind: change`가 아니다. 이미 있는 행동을 확인하는 테스트라 구현 전에도 통과한다. `keep` 조각에 새 테스트로 넣는다).
+For an area with no guard tests at all, put a slice that first writes behavior tests ahead of the refactoring (it is not `kind: change`. It is a test that checks existing behavior, so it passes even before implementation. Add it to a `keep` slice as a new test).
 
-## 4. 조각으로 묶기
+## 4. Group into slices
 
-조각 하나는 혼자 검증할 수 있는 이동 하나다. 조각마다 `kind: keep`, `files`(새 파일 포함), `guards`, `retire`, `allow`, `acceptance`를 적는다.
-수용 기준은 기계가 확인할 수 있게 쓴다. "audit에서 이 대상들이 사라진다", "지킴이가 고치지 않고 통과한다" 같은 문장이다.
+A slice is one move that can be verified on its own. For each slice write `kind: keep`, `files` (including new files), `guards`, `retire`, `allow`, `acceptance`.
+Write acceptance criteria so a machine can check them, in sentences like "these targets disappear from audit" and "the guard tests pass unmodified".
 
-순서는 안쪽에서 바깥쪽으로 간다.
+Order goes from the inside out.
 
-1. 타입 모으기: 타입 하나만을 위한 파일을 타입 모음 파일이나 쓰는 클래스 파일로 합친다.
-2. 미리 만든 추상화 걷어내기: 구현이 하나뿐인 인터페이스, 자식이 하나뿐인 베이스, 쓰이지 않는 `virtual`을 없앤다.
-3. 변형을 상속으로 모으기: 같은 것의 변형이 반복되는 곳에 베이스 클래스를 둔다.
-4. 닫기와 이름: `sealed`, `…Base`.
-5. 폴더 옮기기: 맨 마지막에 한다. 경로가 바뀌면 앞 조각들의 `files`가 어긋난다.
+1. Gather types: merge a file made for just one type into the types file or the using class's file.
+2. Remove built-ahead abstractions: delete interfaces with a single implementation, base classes with a single child, and unused `virtual`.
+3. Gather variants with inheritance: put a base class where variants of the same thing repeat.
+4. Sealing and names: `sealed`, `...Base`.
+5. Move folders: do this last. When paths change, the `files` of earlier slices go out of line.
 
-한 조각이 너무 많은 파일을 건드리면 영역별로 나눈다. 폴더 옮기기는 영역 하나에 조각 하나다.
+If one slice touches too many files, split it by area. Moving folders is one slice per area.
 
-## 5. 이슈로 만들기
+## 5. Make issues
 
-사용자 승인을 받고 한다(외부 서비스 쓰기). 마일스톤 하나를 만들고, 목표 모양과 대상 목록을 담은 이슈를 `ready-for-agent`로 연다.
-조각 초안은 이슈 본문에 적는다. 그 뒤는 `loop` 스킬의 고르기부터 평소대로 돈다. 설계 세션이 초안을 조각 목록으로 확정한다.
+Do this after user approval (writes to an external service). Create one milestone and open issues, labeled `ready-for-agent`, holding the target shape and the target list.
+Write the draft slices in the issue body. After that, run as usual from the pick step of the `loop` skill. The design session finalizes the draft into the slice list.
 
-## 6. 끝 확인
+## 6. Final check
 
-루프가 끝나면 `shape.py audit`의 건수가 남기기로 한 예외만 남았는지, `shape.py report --base origin/<기준 브랜치>`의 숫자가 줄어든 쪽인지 사용자에게 보인다.
+When the loop ends, show the user whether the counts in `shape.py audit` are down to only the exceptions chosen to keep, and whether the numbers in `shape.py report --base origin/<base branch>` moved in the decreasing direction.
 
-## WPF에서 조심할 것
+## What to watch for in WPF
 
-- XAML은 타입을 이름으로 찾는다. 클래스 이름이나 네임스페이스를 바꾸면 `x:Class`, `xmlns`의 `clr-namespace`, `x:Type`·`x:Static`을 함께 고친다. 빠뜨리면 빌드가 실패한다.
-- 바인딩 경로(`{Binding Name}`)와 리소스 키(`{StaticResource Key}`)는 문자열이다. 속성 이름이나 키를 바꾸면 빌드는 통과하고 실행 중에 끊긴다.
-  바꿔야 하면 그 조각의 수용 기준에 끊길 수 있는 화면의 확인을 넣는다.
-- 뷰의 `.xaml`과 `.xaml.cs`는 한 쌍이다. 함께 옮기고 이름을 맞춘다. 코드 비하인드 클래스를 다른 파일에 합치지 않는다.
-- XAML 파일이나 폴더를 옮기면 리소스 사전·이미지를 가리키는 경로(`Source=`, pack URI)가 끊긴다. 이것도 실행 중에야 드러난다.
-- 저장되는 이름을 바꾸면 저장된 값이 사라진다. 사용자 설정의 키, JSON·XML로 직렬화하는 속성 이름이 그렇다.
-- 프로젝트(`.csproj`) 경계를 넘는 이동은 참조 방향을 바꾼다. 옮기기 전에 프로젝트 참조가 한 방향으로 남는지 본다.
-- 모양 검사는 `.cs`만 읽는다. "한 곳만 쓰는 타입"처럼 쓰는 곳을 세는 지적은 XAML에서도 쓰는지 확인하고 옮긴다.
+- XAML finds types by name. If you rename a class or namespace, fix `x:Class`, the `clr-namespace` in `xmlns`, and `x:Type`/`x:Static` together. If you miss one, the build fails.
+- Binding paths (`{Binding Name}`) and resource keys (`{StaticResource Key}`) are strings. If you rename a property or key, the build still passes and it breaks at run time.
+  If you must rename, put a check of the screens that could break into that slice's acceptance criteria.
+- A view's `.xaml` and `.xaml.cs` are a pair. Move them together and keep the names matched. Do not merge a code-behind class into another file.
+- If you move a XAML file or folder, paths that point to resource dictionaries and images (`Source=`, pack URI) break. This too shows up only at run time.
+- Renaming something that is persisted loses the stored values. User setting keys and property names serialized to JSON or XML are such cases.
+- A move across a project (`.csproj`) boundary changes reference direction. Before moving, check that project references stay one-directional.
+- The shape check reads only `.cs`. For findings that count where something is used, such as "a type used in only one place", check whether XAML also uses it before moving.
 
-## 하지 않는 것
+## What not to do
 
-- 행동을 바꾸지 않는다. 리팩터링 중에 제품 동작을 바꿔야 하는 것이 나오면 그 조각은 빼고 사용자에게 알린다.
-- 옛 코드 전체를 한 번에 맞추려 하지 않는다. 영역을 골라 한 루프에 하나씩 한다.
+- Do not change behavior. If something comes up during the refactoring that requires changing product behavior, leave that slice out and tell the user.
+- Do not try to bring all the old code into line at once. Pick an area and do one per loop.

@@ -1,10 +1,10 @@
-"""큰 단위 상태·다음 행동 규칙 자체 검사: python -I tests/test_unit.py (GitHub 없이 돈다)."""
+"""Self-check of milestone unit state and next-action rules: python -I tests/test_unit.py (runs without GitHub)."""
 import os
 import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # ShalomEng 값의 .agent-loop 고정물
+os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # fixture .agent-loop
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 import unit as u  # noqa: E402
 
@@ -15,7 +15,7 @@ def piece(piece_id, depends_on=(), complexity="simple"):
 
 
 def unit_with(*pieces):
-    state = u.new_unit({"number": 5, "title": "코드 정리"}, "loop/code-cleanup")
+    state = u.new_unit({"number": 5, "title": "Code cleanup"}, "loop/code-cleanup")
     return u.add_slices(state, list(pieces), improvement=False)
 
 
@@ -36,16 +36,16 @@ class SliceErrorTests(unittest.TestCase):
         self.assertTrue(u.slice_errors([piece("s1", complexity="huge")]))
 
     def test_proof_contract_needs_a_kind_reasons_for_retired_tests_and_no_test_on_both_lists(self):
-        self.assertEqual(u.slice_errors([{**piece("s1"), "kind": "change", "guards": ["a.cs"], "retire": {"b.cs": "옛 구조"}}]), [])
+        self.assertEqual(u.slice_errors([{**piece("s1"), "kind": "change", "guards": ["a.cs"], "retire": {"b.cs": "old structure"}}]), [])
         self.assertTrue(u.slice_errors([{**piece("s1"), "kind": "refactor"}]))
         self.assertTrue(u.slice_errors([{**piece("s1"), "retire": {"b.cs": " "}}]))
-        self.assertTrue(u.slice_errors([{**piece("s1"), "guards": ["a.cs"], "retire": {"a.cs": "옛 구조"}}]))
+        self.assertTrue(u.slice_errors([{**piece("s1"), "guards": ["a.cs"], "retire": {"a.cs": "old structure"}}]))
         self.assertTrue(u.slice_errors([{**piece("s1"), "retire": ["b.cs"]}]))
-        self.assertEqual(u.slice_errors([{**piece("s1"), "allow": {"ILink": "외부 경계: 네트워크"}}]), [])
+        self.assertEqual(u.slice_errors([{**piece("s1"), "allow": {"ILink": "external boundary: network"}}]), [])
         self.assertTrue(u.slice_errors([{**piece("s1"), "allow": {"ILink": ""}}]))
         self.assertTrue(u.slice_errors([piece("s1"), piece("s1")]))
         self.assertTrue(u.slice_errors([piece("s1", ["s9"])]))
-        self.assertIn("의존이 순환한다", u.slice_errors([piece("a", ["b"]), piece("b", ["a"])]))
+        self.assertIn("dependencies form a cycle", u.slice_errors([piece("a", ["b"]), piece("b", ["a"])]))
         self.assertEqual(u.slice_errors([piece("a"), piece("b", ["a"])]), [])
 
     def test_appended_slices_may_depend_on_existing_ones_but_not_reuse_ids(self):
@@ -83,7 +83,7 @@ class NextActionTests(unittest.TestCase):
         merged["task/code-cleanup-fix1"] = "MERGED"
         self.assertEqual(actions(state, merged), ["detailed-review"])
         again = u.next_actions(state, merged, set(), max_improvements=2)[0]
-        self.assertEqual(again["previous"], "v.json", "재리뷰는 미달이던 리뷰에서 이어 간다")
+        self.assertEqual(again["previous"], "v.json", "a re-review continues from the failed review")
         state["improvements"] = 2
         u.record_detailed(state, "failed", "v.json")
         self.assertEqual(actions(state, merged), ["stop"])
@@ -91,10 +91,10 @@ class NextActionTests(unittest.TestCase):
         self.assertEqual(actions(state, merged), ["notify-user"])
 
     def test_implement_model_follows_complexity(self):
-        state = unit_with(piece("hard", complexity="complex"), piece("easy"))
+        state = unit_with(piece("hard", complexity="complex"), piece("cheap", complexity="simple"), piece("middle", complexity="medium"))
         found = {a["slice"]: a["model"] for a in u.next_actions(state, {}, set(), 2)}
-        self.assertEqual(found["hard"], u.MODELS["implement"]["by_complexity"]["complex"])
-        self.assertEqual(found["easy"], u.MODELS["implement"]["by_complexity"]["default"])
+        by_complexity = u.MODELS["implement"]["by_complexity"]
+        self.assertEqual((found["hard"], found["cheap"], found["middle"]), (by_complexity["complex"], by_complexity["simple"], by_complexity["default"]))
 
 
 if __name__ == "__main__":

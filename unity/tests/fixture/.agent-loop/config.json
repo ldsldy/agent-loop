@@ -3,7 +3,7 @@
   "review_paths": ["Assets/", "Packages/", "ProjectSettings/", ".github/workflows/editmode-tests.yml"],
   "test_globs": ["*/Tests/*"],
   "asset_globs": ["*.png", "*.png.meta", "*.wav"],
-  "stats_only_globs": ["*.asset", "*.unity", "*.prefab", "*.meta", "*.csv", "*.json", "*.html", "*.png", "*.py", "*.md"],
+  "stats_only_globs": ["*.asset", "*.unity", "*.prefab", "*.meta", "*.csv", "*.json", "*.html", "*.py", "*.md"],
   "full_diff_dirs": ["Packages", "ProjectSettings"],
   "context_files": ["CLAUDE.md", "docs/agents/review-evidence.md"],
   "ci": {
@@ -15,5 +15,7 @@
     {"title": "python -I tools/review/design_qa.py (hard_fails는 치명적 결함)", "cmd": ["python", "-I", "tools/review/design_qa.py", "{tree}"]}
   ],
   "loop_branch_ruleset": {"name": "loop-branches", "id": 27170373},
-  "runner": {"task": "GitHubActionsRunner-Unity"}
+  "runner": {"task": "GitHubActionsRunner-Unity"},
+  "shape": {"roots": ["Assets"], "max_depth": 3},
+  "editor_globs": ["*/Editor/*"]
 }

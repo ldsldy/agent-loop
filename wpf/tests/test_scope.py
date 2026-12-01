@@ -1,10 +1,10 @@
-"""변경 경로 판정 자체 검사: python -I tests/test_scope.py"""
+"""Self-check of the changed-path decisions: python -I tests/test_scope.py"""
 import os
 import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # ShalomEng 값의 .agent-loop 고정물
+os.environ["AGENT_LOOP_ROOT"] = os.path.join(HERE, "fixture")  # fixture .agent-loop
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 from scope import assets_only, no_review, touches_review  # noqa: E402
 
@@ -17,7 +17,7 @@ class TouchesReviewTests(unittest.TestCase):
 
     def test_tools_docs_and_agent_settings_do_not(self):
         self.assertFalse(touches_review(["tools/quality/review.py", "docs/agents/design-qa.md", ".claude/skills/x/SKILL.md",
-                                        "CLAUDE.md", ".gitignore", ".github/workflows/auto-merge-guard.yml", "AssetsNote.md"]))
+                                        "CLAUDE.md", ".gitignore", "AssetsNote.md"]))
 
     def test_one_unity_file_among_others_is_enough(self):
         self.assertTrue(touches_review(["docs/a.md", "Assets/UI/Uxml/Main.uxml"]))

@@ -1,22 +1,22 @@
-"""모양 검사: 조각이 새로 만든 C# 파일·타입이 파일·타입·상속·폴더 규칙을 지키는지 본다. Unity를 띄우지 않는다.
+"""Shape check: checks that the C# files and types a slice newly created keep the file, type, inheritance and folder rules. Does not launch Unity.
 
-    python -I shape.py report --base <rev>    # 루프 끝 보고: 그 커밋 뒤로 파일·타입·폴더가 어떻게 달라졌는지
-    python -I shape.py audit [--json]         # 프로젝트 전체를 새 코드로 보고 규칙을 건다. 리팩터링할 곳을 찾을 때 쓴다(loop-refactor 스킬)
+    python -I shape.py report --base <rev>    # End-of-loop report: how files, types and folders changed since that commit
+    python -I shape.py audit [--json]         # Treat the whole project as new code and apply the rules. Used to find places to refactor (loop-refactor skill)
 
-조각 검사(slice_check.py)가 Unity를 띄우기 전에 부른다. 규칙은 이 조각이 새로 만든 파일과 타입에만 건다(옛 코드는 정리 루프가 맞춘다).
-어긴 대상이 조각의 allow({대상: 이유})에 있으면 통과시키고 기록에 남긴다. 대상은 타입 이름, 타입.멤버, 파일 경로, 폴더 이름이다.
-설정은 .agent-loop/config.json의 shape: {"roots": [코드 폴더], "max_depth": 3, "folder_names": [쓸 수 있는 폴더 이름]}.
-shape가 없으면 검사하지 않는다. folder_names가 없으면 폴더 이름은 보지 않는다.
+The slice check (slice_check.py) calls it before launching Unity. The rules apply only to the files and types this slice newly created (the cleanup loop fixes old code).
+If the violating target is in the slice's allow ({target: reason}), it passes and is recorded. A target is a type name, type.member, file path, or folder name.
+Config is shape in .agent-loop/config.json: {"roots": [code folders], "max_depth": 3, "folder_names": [allowed folder names]}.
+Without folder_names, folder names are not checked.
 
-규칙(근거는 DESIGN.md):
-- 새 .cs 파일은 설계가 조각의 files에 적은 것만 만든다.
-- enum·struct·delegate 하나만을 위한 파일을 만들지 않는다. 여러 곳이 쓰면 영역의 타입 모음 파일에, 한 클래스만 쓰면 그 클래스 파일에 둔다.
-- 인터페이스는 서로 다른 구현이 지금 둘 이상일 때만 만든다.
-- 베이스 클래스는 지금 자식이 둘 이상이다. 프로젝트 안 상속 깊이는 max_depth까지다. abstract 클래스 이름은 …Base로 끝난다.
-- virtual·abstract 멤버는 재정의하는 곳이 있어야 한다. 상속받지 않는 클래스는 sealed로 닫는다.
-- Unity 객체: 베이스와 자식이 같은 메시지(Awake·Start 등)를 선언하면 베이스는 virtual, 자식은 override하고 base를 부른다.
-  일반 C# 클래스 계통을 베이스 타입으로 직렬화하는 필드에는 SerializeReference를 쓴다. 자식은 베이스의 직렬화 필드 이름을 다시 쓰지 않는다.
-- 새 파일의 폴더는 max_depth단 이하이고 이름은 folder_names 안이다.
+Rules (rationale in DESIGN.md):
+- New .cs files are created only if the design listed them in the slice's files.
+- Do not create a file for a single enum, struct or delegate. If several places use it, put it in the area's shared types file; if one class uses it, put it in that class's file.
+- Create an interface only when there are currently two or more different implementations.
+- A base class has two or more children right now. Inheritance depth within the project goes up to max_depth. An abstract class name ends with ...Base.
+- A virtual or abstract member must have an override somewhere. A class nobody inherits from is closed with sealed.
+- Unity objects: if a base and a child declare the same message (Awake, Start, etc.), the base is virtual and the child overrides and calls base.
+  A field that serializes a plain C# class hierarchy as its base type uses SerializeReference. A child does not reuse a serialized field name from its base.
+- A new file's folder is at most max_depth levels deep and its name is in folder_names.
 """
 import collections
 import json
@@ -38,21 +38,21 @@ MESSAGE = re.compile(rf"(?:^|[;{{}}\]])\s*((?:(?:public|private|protected|intern
 SERIALIZED = re.compile(r"\[\s*(SerializeField|SerializeReference)\b[^\]]*\]\s*(?:\[[^\]]*\]\s*)*(?:(?:private|protected|internal|public|readonly)\s+)*([\w<>\[\],.?]+)\s+(\w+)\s*[;=]")
 UNITY_OBJECTS = {"MonoBehaviour", "ScriptableObject", "Component", "Behaviour", "Object", "EditorWindow", "Editor"}
 SMALL_TYPES = ("enum", "struct", "delegate")
-SMALL_FILE = 30  # 코드 줄 수. 보고에서 "작은 파일"로 세는 기준
+SMALL_FILE = 30
 
 
 def clean(text):
-    """주석과 문자열을 지운다(줄 수는 그대로). 그 안의 중괄호·낱말이 선언으로 읽히지 않게 한다."""
+    """Strip comments and strings (line count unchanged), so braces and words inside them are not read as declarations."""
     return STRIP.sub(lambda match: "\n" * match.group().count("\n"), text)
 
 
 def parse(path, text):
-    """파일 하나의 타입 선언들: kind·name·mods·bases·top(최상위인가)·path·body(본문)."""
+    """The type declarations of one file: kind, name, mods, bases, top (is it top level), path, body."""
     found, opened, depth, top_level = [], [], 0, 0
     for line in clean(text).split("\n"):
         namespace = NAMESPACE.match(line)
         if namespace and not namespace.group(1):
-            top_level = depth + 1  # 블록 namespace 안의 한 단계가 최상위다
+            top_level = depth + 1  # One level inside a block namespace is top level
         declared = TYPE.match(line)
         delegate = None if declared else DELEGATE.match(line)
         if declared:
@@ -75,7 +75,7 @@ def parse(path, text):
 
 
 class Project:
-    """코드 전체의 타입 관계. files = {경로: 본문}(테스트 제외)."""
+    """Type relations across all the code. files = {path: source} (tests excluded)."""
 
     def __init__(self, files):
         self.text = {path: clean(text) for path, text in files.items()}
@@ -96,7 +96,7 @@ class Project:
         self.overrides = {name for text in self.text.values() for name in OVERRIDE.findall(text)}
 
     def ancestors(self, name):
-        """프로젝트 안의 조상 타입들(가까운 것부터)."""
+        """Ancestor types inside the project (nearest first)."""
         chain = []
         while self.parent.get(name) in self.by_name and self.parent[name] not in chain:
             name = self.parent[name]
@@ -104,12 +104,12 @@ class Project:
         return chain
 
     def engine_root(self, name):
-        """맨 위 조상이 상속하는 프로젝트 밖 타입(없으면 None)."""
+        """The type outside the project that the topmost ancestor inherits from (None if none)."""
         chain = self.ancestors(name)
         return self.parent.get(chain[-1]["name"] if chain else name)
 
     def users(self, entry):
-        """이 타입 이름이 나오는 다른 파일들."""
+        """Other files where this type name appears."""
         word = re.compile(rf"\b{re.escape(entry['name'])}\b")
         return [path for path, text in self.text.items() if path != entry["path"] and word.search(text)]
 
@@ -119,53 +119,53 @@ def serialized(entry):
 
 
 def type_rules(project, entry, max_depth):
-    """새 타입 하나가 어긴 규칙들: (규칙, 대상, 설명)."""
+    """The rules one new type violates: (rule, target, explanation)."""
     name, kind, mods = entry["name"], entry["kind"], entry["mods"]
     if kind == "interface":
         count = project.implementations[name]
         if count < 2:
-            yield "인터페이스", name, f"구현이 {count}개다. 서로 다른 구현이 지금 둘 이상일 때만 만든다. 외부 경계(네트워크·파일·시간)면 조각의 allow에 이유를 적는다"
+            yield "interface", name, f"It has {count} implementations. Create an interface only when there are currently two or more different implementations. If it is an external boundary (network, file, time), write the reason in the slice's allow"
     if kind in SMALL_TYPES and entry["top"]:
         home = [other for other in project.types if other["path"] == entry["path"] and other["top"]]
         users = project.users(entry)
         if all(other["kind"] in SMALL_TYPES for other in home) and len(users) == 1:
-            yield "한 곳만 쓰는 타입", name, f"쓰는 곳이 {users[0]} 하나뿐이다. 그 파일에 함께 둔다"
+            yield "single-use type", name, f"Only {users[0]} uses it. Put it in that file"
     if kind != "class":
         return
     children = project.children[name]
     if "abstract" in mods and not name.endswith("Base"):
-        yield "베이스 이름", name, "abstract 클래스 이름은 …Base로 끝낸다"
+        yield "base name", name, "An abstract class name ends with ...Base"
     if ("abstract" in mods or children == 1) and children < 2:
-        yield "베이스 클래스", name, f"자식이 {children}개다. 같은 것의 변형이 지금 둘 이상일 때만 베이스를 만든다"
+        yield "base class", name, f"It has {children} children. Create a base only when there are currently two or more variants of the same thing"
     chain = project.ancestors(name)
     if len(chain) + 1 > max_depth:
-        yield "상속 깊이", name, f"{' → '.join(reversed([name] + [a['name'] for a in chain]))}: 프로젝트 안 {len(chain) + 1}단이다(한도 {max_depth}단)"
+        yield "inheritance depth", name, f"{' → '.join(reversed([name] + [a['name'] for a in chain]))}: {len(chain) + 1} levels inside the project (limit {max_depth})"
     if not children and not {"sealed", "static", "abstract"} & set(mods):
-        yield "닫지 않은 클래스", name, "상속받지 않는 클래스는 sealed로 닫는다"
+        yield "unsealed class", name, "A class nobody inherits from is closed with sealed"
     for member in dict.fromkeys(VIRTUAL.findall(entry["body"])):
         if member not in project.overrides:
-            yield "쓰이지 않는 확장점", f"{name}.{member}", "virtual·abstract인데 재정의하는 곳이 없다"
-    # Unity 객체 상속: 컴파일은 되지만 실행에서 깨지는 세 가지
+            yield "unused extension point", f"{name}.{member}", "It is virtual or abstract but nothing overrides it"
+    # Unity object inheritance: three things that compile but break at runtime
     for modifiers, message in MESSAGE.findall(entry["body"]):
         above = next((a for a in chain if re.search(rf"\b{message}\s*\(", a["body"]) and MESSAGE.search(a["body"])), None)
         hidden = above and next((m for m, n in MESSAGE.findall(above["body"]) if n == message), None)
         if hidden is not None and not ({"virtual", "override"} & set(hidden.split()) and "override" in modifiers.split()
                                        and re.search(rf"\bbase\.{message}\s*\(", entry["body"])):
-            yield "가려진 Unity 메시지", f"{name}.{message}", f"{above['name']}의 {message}가 불리지 않는다. 베이스는 protected virtual, 자식은 override하고 base.{message}()를 부른다"
+            yield "hidden Unity message", f"{name}.{message}", f"{above['name']}'s {message} is never called. The base is protected virtual; the child overrides and calls base.{message}()"
     inherited = {field for ancestor in chain for _, _, field in serialized(ancestor)}
     for attribute, field_type, field in serialized(entry):
         target = project.by_name.get(field_type)
         plain = target and target["kind"] == "class" and project.engine_root(field_type) not in UNITY_OBJECTS and project.parent.get(field_type) not in UNITY_OBJECTS
         if attribute == "SerializeField" and plain and ("abstract" in target["mods"] or project.children[field_type]):
-            yield "다형 직렬화", f"{name}.{field}", f"{field_type}의 자식을 넣으면 자식의 필드가 저장되지 않는다. [SerializeReference]를 쓴다"
+            yield "polymorphic serialization", f"{name}.{field}", f"If you put a child of {field_type} in, the child's fields are not saved. Use [SerializeReference]"
         if field in inherited:
-            yield "직렬화 필드 이름 겹침", f"{name}.{field}", "베이스의 직렬화 필드와 이름이 같다"
+            yield "serialized field name clash", f"{name}.{field}", "It has the same name as a serialized field of the base"
 
 
 def check(files, before, added, declared, allow, config):
-    """조각의 모양 위반과 허용된 예외 → ([(규칙, 대상, 설명)], [(규칙, 대상, 이유)]).
-    files는 지금 코드 전체, before는 고친 파일의 이전 본문, added는 새 파일, declared는 조각의 files(없으면 None)."""
-    project, max_depth = Project(files), config.get("max_depth", 3)
+    """The slice's shape violations and allowed exceptions -> ([(rule, target, explanation)], [(rule, target, reason)]).
+    files is all the code now, before is the earlier source of the changed files, added is the new files, declared is the slice's files (None if absent)."""
+    project, max_depth = Project(files), config["max_depth"]
     found = []
     old_names = {path: {entry["name"] for entry in parse(path, text)} for path, text in before.items()}
     for entry in project.types:
@@ -173,30 +173,28 @@ def check(files, before, added, declared, allow, config):
             found += list(type_rules(project, entry, max_depth))
     for path in sorted(added):
         if declared is not None and path not in declared:
-            found.append(("새 파일", path, "설계가 조각의 files에 적지 않은 새 파일이다. 있는 파일에 넣거나, 필요하면 멈추고 판정을 받는다"))
+            found.append(("new file", path, "A new file the design did not list in the slice's files. Put it in an existing file, or if you need it, stop and get a ruling"))
         tops = [entry for entry in project.types if entry["path"] == path and entry["top"]]
         if len(tops) == 1 and tops[0]["kind"] in SMALL_TYPES:
-            found.append(("타입 하나만을 위한 파일", path, f"{tops[0]['kind']} {tops[0]['name']} 하나만 들었다. 여러 곳이 쓰면 영역의 타입 모음 파일에, 한 클래스만 쓰면 그 클래스 파일에 둔다"))
-        root = next((r.rstrip("/") + "/" for r in config.get("roots", []) if path.startswith(r.rstrip("/") + "/")), None)
+            found.append(("single-type file", path, f"It holds only {tops[0]['kind']} {tops[0]['name']}. If several places use it, put it in the area's shared types file; if one class uses it, put it in that class's file"))
+        root = next((r.rstrip("/") + "/" for r in config["roots"] if path.startswith(r.rstrip("/") + "/")), None)
         folders = path[len(root):].split("/")[:-1] if root else []
         if len(folders) > max_depth:
-            found.append(("폴더 깊이", path, f"{'/'.join(folders)}: {len(folders)}단이다(한도 {max_depth}단)"))
+            found.append(("folder depth", path, f"{'/'.join(folders)}: {len(folders)} levels (limit {max_depth})"))
         for folder in folders if config.get("folder_names") else ():
             if folder not in config["folder_names"]:
-                found.append(("폴더 이름", folder, f"정해 둔 폴더 이름이 아니다({path})"))
+                found.append(("folder name", folder, f"Not one of the allowed folder names ({path})"))
     found = list(dict.fromkeys(found))
     return ([item for item in found if item[1] not in allow],
             [(rule, subject, allow[subject]) for rule, subject, _ in found if subject in allow])
 
 
 def measure(files):
-    """보고용 숫자: 파일 수, 종류별 타입 수, 작은 파일 수, 폴더들."""
+    """Numbers for the report: file count, type count by kind, small file count, folders."""
     kinds = collections.Counter(entry["kind"] for path, text in files.items() for entry in parse(path, text))
     small = sum(1 for text in files.values() if sum(1 for line in clean(text).split("\n") if line.strip()) <= SMALL_FILE)
     return {"files": len(files), "types": dict(kinds), "small": small, "folders": sorted({os.path.dirname(path) for path in files})}
 
-
-# ---- 파일 읽기 ----
 
 def code_now(root, roots, is_test):
     files = {}
@@ -211,7 +209,7 @@ def code_now(root, roots, is_test):
 
 
 def code_at(root, rev, paths):
-    """그 커밋의 파일 본문들. 없는 파일은 뺀다."""
+    """The file sources at that commit. Files that do not exist are left out."""
     files = {}
     for path in paths:
         done = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=root, capture_output=True)
@@ -221,7 +219,7 @@ def code_at(root, rev, paths):
 
 
 def slice_report(root, fork, rows, piece, config, is_test):
-    """조각 검사가 부른다 → (위반 줄들, 허용된 예외 줄들). rows는 갈라진 지점부터 바뀐 (상태, 경로)."""
+    """Called by the slice check -> (violation lines, allowed exception lines). rows are the (status, path) pairs changed since the fork point."""
     def code(path):
         return path.endswith(".cs") and not is_test(path) and any(path.startswith(r.rstrip("/") + "/") for r in config["roots"])
     added = {path for status, path in rows if status == "A" and code(path)}
@@ -237,15 +235,15 @@ def report(root, base, config, is_test):
     old = measure(code_at(root, base, [path for path in listed if path.endswith(".cs") and not is_test(path)]))
     new = measure(code_now(root, config["roots"], is_test))
     kinds = sorted(set(old["types"]) | set(new["types"]))
-    lines = [f"파일 {old['files']} → {new['files']}, {SMALL_FILE}줄 이하 파일 {old['small']} → {new['small']}",
-             "타입 " + ", ".join(f"{kind} {old['types'].get(kind, 0)} → {new['types'].get(kind, 0)}" for kind in kinds)]
-    lines += [f"새 폴더: {folder}" for folder in new["folders"] if folder not in old["folders"]]
-    lines += [f"없어진 폴더: {folder}" for folder in old["folders"] if folder not in new["folders"]]
+    lines = [f"files {old['files']} → {new['files']}, files of {SMALL_FILE} lines or fewer {old['small']} → {new['small']}",
+             "types " + ", ".join(f"{kind} {old['types'].get(kind, 0)} → {new['types'].get(kind, 0)}" for kind in kinds)]
+    lines += [f"new folder: {folder}" for folder in new["folders"] if folder not in old["folders"]]
+    lines += [f"removed folder: {folder}" for folder in old["folders"] if folder not in new["folders"]]
     return lines
 
 
 def audit(files, config):
-    """코드 전체를 새 코드로 보고 모양 규칙을 건다 → {규칙: [(대상, 설명)]}. 새 파일 선언 규칙은 걸지 않는다(조각이 없다)."""
+    """Treat all the code as new code and apply the shape rules -> {rule: [(target, explanation)]}. The new-file declaration rule is not applied (there is no slice)."""
     violations, _ = check(files, {}, set(files), None, {}, config)
     grouped = collections.defaultdict(list)
     for rule, subject, why in violations:
@@ -256,20 +254,18 @@ def audit(files, config):
 def main(argv):
     from loopconfig import CONFIG, ROOT
     from scope import is_test
-    if "shape" not in CONFIG:
-        sys.exit(".agent-loop/config.json에 shape 설정이 없습니다.")
     if argv in (["audit"], ["audit", "--json"]):
         found = audit(code_now(ROOT, CONFIG["shape"]["roots"], is_test), CONFIG["shape"])
         if "--json" in argv:
             print(json.dumps(found, ensure_ascii=False, indent=1))
         else:
             for rule, items in found.items():
-                print(f"## {rule} ({len(items)}건)")
+                print(f"## {rule} ({len(items)} items)")
                 print("\n".join(f"- {subject}: {why}" for subject, why in items))
-            print(f"모두 {sum(len(items) for items in found.values())}건")
+            print(f"{sum(len(items) for items in found.values())} items in all")
         return 0
     if len(argv) != 3 or argv[:2] != ["report", "--base"]:
-        sys.exit("사용법: python -I shape.py report --base <rev> | audit [--json]")
+        sys.exit("Usage: python -I shape.py report --base <rev> | audit [--json]")
     print("\n".join(report(ROOT, argv[2], CONFIG["shape"], is_test)))
     return 0
 

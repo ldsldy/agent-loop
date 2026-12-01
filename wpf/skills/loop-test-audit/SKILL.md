@@ -1,65 +1,65 @@
 ---
 name: loop-test-audit
-description: 테스트가 spec의 행동을 지키는지, 코드의 구조를 붙잡고 있는지 점검한다. 테스트에 묶여 남은 구조와 물러날 테스트를 찾는다. "테스트 점검", "테스트 효용", "테스트에 묶인 구조", "테스트 때문에 못 바꾼다", 정리 루프를 계획하기 전에 쓴다.
+description: Audit whether tests protect the spec's behavior or hold the code's structure in place. Find structure kept alive by tests and tests that should retire. Use for "테스트 점검", "테스트 효용", "테스트에 묶인 구조", "테스트 때문에 못 바꾼다", and before planning a cleanup loop (test audit, tests tying structure).
 ---
 
-# 테스트 점검
+# Test audit
 
-테스트는 spec이 정한 행동을 지키는 수단이다. 지금 코드의 모양을 붙잡아 두는 제약이 아니다. 권한은 spec, 구현, 테스트 순이다(저장소 `CLAUDE.md`의 테스트 규칙이 정본).
-이 스킬은 그 기준으로 테스트를 가끔 점검한다. 코드를 고치지 않는다. 결과는 사용자에게 보이고, 고치는 일은 `loop-refactor`와 `loop` 스킬로 넘긴다.
-아래 `$L`은 `${CLAUDE_PLUGIN_ROOT}/scripts`다.
+Tests are the means of protecting behavior the spec defined. They are not a constraint that holds the current code's shape in place. Authority runs spec, then implementation, then tests (the test rules in the repository `CLAUDE.md` are the source of truth).
+This skill audits tests now and then by that standard. It does not change code. The result is shown to the user, and the fixing is handed to the `loop-refactor` and `loop` skills. Write everything the user reads in Korean.
+`$L` below is `${CLAUDE_PLUGIN_ROOT}/scripts`.
 
-## 1. 기계 점검
+## 1. Machine audit
 
 ```bash
-python -I "$L/audit_tests.py"            # 후보 목록
+python -I "$L/audit_tests.py"            # candidate list
 python -I "$L/audit_tests.py" --json
 ```
 
-토큰이 들지 않는다. 내는 것은 후보이고 판정이 아니다.
+It costs no tokens. What it produces are candidates, not verdicts.
 
-| 목록 | 뜻 | 흔한 오탐 |
+| List | Meaning | Common false positive |
 | --- | --- | --- |
-| 테스트만 쓰는 타입 | 테스트 아닌 코드 어디서도 쓰지 않는데 테스트가 참조하는 타입. 테스트 때문에 남은 구조일 수 있다 | 리플렉션이나 DI 등록으로만 쓰이는 타입(XAML이 이름으로 쓰는 타입은 기계가 뺀다) |
-| 테스트 가짜를 위한 인터페이스 | 실제 구현은 하나뿐이고 나머지 구현이 테스트 안에 있다 | 외부 경계(네트워크·파일·시간)의 인터페이스는 남긴다 |
-| 안을 들여다보는 테스트 | 리플렉션으로 비공개 멤버를 읽는다. 내부가 바뀌면 깨진다 | 공개된 입구가 정말 없는 프레임워크 내부 상태 |
-| 확인하는 것이 없는 테스트 | 단언도, 단언하는 도우미 호출도 없다 | 예외가 안 나는 것 자체가 확인인 테스트 |
-| 꺼 둔 테스트 | `[Ignore]`·`[Explicit]`·`Skip =` | |
+| Types used only by tests | Types that no non-test code uses anywhere but tests reference. Could be structure kept alive by tests | Types used only through reflection or DI registration (types XAML uses by name are excluded by the machine) |
+| Interfaces made for test fakes | The real implementation is only one, and the other implementations are inside tests | Keep interfaces at external boundaries (network, files, time) |
+| Tests that look inside | Read private members by reflection. Break when internals change | Framework internal state that truly has no public entry point |
+| Tests that check nothing | No assertion and no call to an asserting helper | Tests where not throwing is itself the check |
+| Disabled tests | `[Ignore]`, `[Explicit]`, `Skip =` | |
 
-## 2. spec과 대조
+## 2. Compare with the spec
 
-영역 하나씩 한다. 한 번에 프로젝트 전체를 읽지 않는다.
+Do one area at a time. Do not read the whole project at once.
 
-1. 그 영역의 spec 이슈(`spec` 라벨) 본문에서 요구하는 행동을 뽑는다.
-2. 그 영역 테스트의 이름 목록을 읽는다(fixture와 메서드 이름). 본문은 이름으로 판단이 안 서는 것과 1단계의 후보만 연다.
-3. 테스트마다 셋 중 하나로 가른다.
-   - **행동**: spec의 어느 요구를 공개된 입구로 확인한다. 지킴이다.
-   - **구조**: 클래스·필드·호출 순서처럼 바꿀 수 있는 내부를 검사한다. 물러날 후보다. 그 테스트가 사라지면 확인이 없어지는 spec 요구가 있는지 함께 적는다.
-   - **모름**: spec에서 근거를 찾지 못했다. 사용자에게 묻는다. 추측으로 가르지 않는다.
-4. spec이 요구하는데 확인하는 테스트가 없는 행동을 적는다.
+1. Pull the behavior the area requires from the bodies of its spec issues (`spec` label).
+2. Read the list of test names for that area (fixture and method names). Open bodies only for the ones you cannot judge from the name and for the candidates from step 1.
+3. Sort each test into one of three.
+   - **Behavior**: checks some spec requirement through the public entry point. A guard test.
+   - **Structure**: checks changeable internals such as classes, fields, or call order. A candidate to retire. Also note whether any spec requirement would lose its check if the test disappeared.
+   - **Unknown**: found no basis in the spec. Ask the user. Do not sort by guessing.
+4. Write down behavior the spec requires that no test checks.
 
-## 3. 묶인 구조 찾기
+## 3. Find tied structure
 
-1단계의 "테스트만 쓰는 타입"과 "테스트 가짜를 위한 인터페이스"를 하나씩 본다.
+Look one by one at "types used only by tests" and "interfaces made for test fakes" from step 1.
 
-- 테스트와 함께 지울 수 있는가. 그 타입이 있어야만 통과하는 테스트가 2단계에서 "구조"로 갈렸으면 함께 물린다.
-- 남겨야 하는가. 프레임워크가 부르는 진입점(XAML, DI)이거나 외부 경계면 남기고 이유를 적는다.
-- 테스트를 통과시키려고 남겨 둔 분기·매개변수·공개 범위(`internal`을 `public`으로 넓힌 것, `InternalsVisibleTo`)도 같은 눈으로 본다.
+- Can it be deleted together with its tests? If a test that passes only when that type exists was sorted as "structure" in step 2, retire it together.
+- Must it stay? If it is an entry point the framework calls (XAML, DI) or an external boundary, keep it and note the reason.
+- Look with the same eye at branches, parameters, and visibility kept to make tests pass (`internal` widened to `public`, `InternalsVisibleTo`).
 
-## 4. 결과
+## 4. Result
 
-사용자에게 네 목록으로 보인다. 영역, 대상, 근거(spec 이슈 번호나 파일과 줄)를 붙인다.
+Show the user four lists. Attach the area, the target, and the basis (spec issue number, or file and line).
 
-| 목록 | 다음에 가는 곳 |
+| List | Where it goes next |
 | --- | --- |
-| 지킴이(행동을 확인하는 테스트) | 정리 루프 조각의 `guards` |
-| 물러날 테스트와 이유 | 정리 루프 조각의 `retire` |
-| 테스트에 묶인 구조 | `loop-refactor` 스킬의 고칠 곳 목록에 더한다 |
-| 빈 곳(spec 요구인데 테스트 없음) | 이슈로 만든다. 사용자 승인을 받는다 |
+| Guard tests (tests that check behavior) | `guards` of a cleanup loop slice |
+| Tests to retire, with reasons | `retire` of a cleanup loop slice |
+| Structure tied by tests | Add to the to-fix list of the `loop-refactor` skill |
+| Gaps (spec requires it but no test) | Make issues. Get user approval |
 
-테스트를 지우거나 고치는 일은 여기서 하지 않는다. 조각의 `retire`에 적혀 조각 검사를 거쳐야 한다(`loop` 스킬 "증명 계약").
+Do not delete or change tests here. They must be listed in a slice's `retire` and go through the slice check (the "Proof contract" in the `loop` skill).
 
-## 하지 않는 것
+## What not to do
 
-- 통과율이나 커버리지를 올리려는 점검이 아니다. 테스트 수를 줄이는 것도 목표가 아니다.
-- spec에 근거가 없다는 이유만으로 테스트를 물리지 않는다. 모르면 묻는다.
+- This is not an audit to raise pass rate or coverage. Reducing the number of tests is not a goal either.
+- Do not retire a test only because the spec gives no basis for it. If unsure, ask.

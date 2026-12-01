@@ -1,76 +1,77 @@
 ---
 name: loop-correct
-description: 에이전트를 교정할 때 그 교정을 글이 아니라 기계 규칙으로 만든다. 새 안티패턴은 린트로 먼저 막고, 옛 위반은 그다음 정리 루프로 치운다. "이렇게 하지 마", "또 이랬네", "교정", "안티패턴", "린트 규칙 추가", 상세 리뷰가 같은 지적을 되풀이할 때 쓴다.
+description: When correcting the agent, turn the correction into a machine rule, not prose. Block a new anti-pattern with lint first, then clear the old violations with a cleanup loop. Use for "이렇게 하지 마", "또 이랬네", "교정", "안티패턴", "린트 규칙 추가", and when the detailed review repeats the same finding (correction, anti-pattern, lint rule).
 ---
 
-# 교정은 린트부터
+# Correction starts with lint
 
-나쁜 루프는 나쁜 결과를 계속 낸다. 에이전트는 `CLAUDE.md`의 글을 놓치고, 리뷰는 늦게 잡는다. 그래서 교정 하나는 아래 순서로 코드베이스에 박는다.
-새것을 먼저 막는다(규칙 PR). 옛것은 그다음 치운다(정리 루프). 순서를 바꾸지 않는다. 치우는 동안 새로 생기면 끝나지 않는다.
+A bad loop keeps producing bad results. Agents miss prose in `CLAUDE.md`, and review catches things late. So each correction is fixed into the codebase in the order below. Write everything the user reads in Korean.
+Block the new first (a rule PR). Clear the old afterward (a cleanup loop). Do not swap the order. If new ones keep appearing while you clear, it never ends.
 
-## 1. 교정을 한 문장과 예시로 적는다
+## 1. Write the correction as one sentence and an example
 
-무엇이 잘못인지, 왜인지, 대신 무엇을 하는지. 사용자 말이나 리뷰 지적에서 실제로 나온 나쁜 코드 한 줄과 고친 코드 한 줄을 구한다.
-사유가 사용자 판단이면 사용자 말을 그대로 옮긴다. 추측으로 넓히지 않는다. 교정 하나에 규칙 하나다.
+What is wrong, why, and what to do instead. Get one line of bad code and one line of fixed code that actually came from the user's words or a review finding.
+If the reason is the user's judgment, copy the user's words as they are. Do not widen it by guessing. One rule per correction.
 
-## 2. 어디에 둘지 고른다
+## 2. Choose where it goes
 
-위에서부터 처음 맞는 곳에 둔다.
+Put it in the first place that fits, from the top.
 
-| 교정이 보는 것 | 둘 곳 | 예 |
+| What the correction looks at | Where it goes | Example |
 | --- | --- | --- |
-| 한 줄에 드러나는 패턴 | `.agent-loop/lint.json` 규칙(`lint_rules.py`) | 경고 억제, 금지 API 호출, 남겨 둔 디버그 출력 |
-| 새 파일·타입의 모양 | 플러그인 모양 규칙(`shape.py`). 플러그인 저장소에 이슈를 연다 | 타입 하나만 담은 파일, 구현이 하나뿐인 인터페이스 |
-| 여러 파일의 관계 | 저장소 증거 명령 도구의 `hard_fails`(`config.evidence`) | 어셈블리 순환 참조, 계층을 거꾸로 부르는 참조 |
-| 기계로 못 보는 판단 | `CLAUDE.md`에 실패 예시와 함께, 평가표 항목 | 수용 기준의 세부, 이름이 뜻을 말하는가 |
+| A pattern visible on one line | A `.agent-loop/lint.json` rule (`lint_rules.py`) | Suppressing a warning, calling a forbidden API, leftover debug output |
+| The shape of a new file or type | The plugin's shape rules (`shape.py`). Open an issue in the plugin repository | A file holding only one type, an interface with a single implementation |
+| Relations across files | `hard_fails` of the repository's evidence-command tool (`config.evidence`) | Assembly circular references, references that call the layers backwards |
+| Judgment a machine cannot see | `CLAUDE.md` with a failing example, and a rubric item | Details of acceptance criteria, whether a name says what it means |
 
-줄 패턴으로 쓸 수 있는데 글로 두지 않는다. 글은 기계로 못 볼 때만 쓴다.
+Do not leave in prose what can be written as a line pattern. Use prose only when a machine cannot see it.
 
-## 3. 줄 린트 규칙을 쓴다
+## 3. Write the line lint rule
 
-`.agent-loop/lint.json`의 `rules`에 하나를 더한다.
+Add one to `rules` in `.agent-loop/lint.json`.
 
 ```json
 {
   "id": "no-warning-suppression",
-  "why": "2026-12-01 사용자 교정: 경고를 억제하지 않고 원인을 고친다",
+  "why": "User correction: do not suppress warnings; fix the cause",
   "globs": ["*.cs"],
   "pattern": "#pragma\\s+warning\\s+disable",
-  "message": "경고를 억제하지 않는다. 경고의 원인을 고친다",
+  "message": "Do not suppress warnings. Fix the cause of the warning",
   "bad": "#pragma warning disable CS0618",
   "good": "client.Send(message);"
 }
 ```
 
-- `pattern`은 한 줄에 거는 정규식이다. 주석과 문자열 안도 본다. 오탐이 많으면 패턴을 좁힌다. 예외를 많이 쓰게 만들지 않는다.
-- `globs`의 `*`는 `/`도 맞춘다. 테스트를 빼야 하면 코드 폴더만 맞추는 글롭(`Assets/Scripts/*.cs`, `src/*.cs`)으로 쓴다.
-- 일부러 남길 곳은 `"allow": {"경로 글롭": "이유"}`로 규칙 안에 둔다. 예외는 사용자가 정한다. 조각 검사와 CI가 같은 예외를 본다.
-- `bad`·`good`은 1에서 구한 실제 코드다. `lint_rules.py`는 돌 때마다 `bad`가 걸리고 `good`이 안 걸리는지 먼저 확인하고, 아니면 멈춘다.
+- `pattern` is a regex applied to a single line. It also sees inside comments and strings. If there are many false positives, narrow the pattern. Do not make people use many exceptions.
+- `*` in `globs` also matches `/`. If you must exclude tests, use a glob that matches only code folders (such as `src/*.cs`).
+- Places to keep on purpose go inside the rule as `"allow": {"path glob": "reason"}`. The user decides exceptions. The slice check and CI see the same exceptions.
+- `"in": "comments"` applies the pattern only to the comment part of a line (`//...` or `/*...`; string literals are skipped). Use it for rules about comments.
+- `bad` and `good` are the real code from step 1. Every time it runs, `lint_rules.py` first checks that `bad` is caught and `good` is not, and stops if not.
 
-확인한다. 저장소 루트에서:
+Verify. From the repository root:
 
 ```bash
-python -I .github/scripts/lint_rules.py audit      # 규칙이 자기 예시를 맞히는지, 옛 위반이 몇 건인지
+python -I .github/scripts/lint_rules.py audit      # whether the rule hits its own examples, and how many old violations there are
 ```
 
-`audit`의 위치를 몇 개 열어 오탐이 아닌지 본다. 오탐이면 패턴을 고친다.
+Open a few of the locations from `audit` and check they are not false positives. If they are, fix the pattern.
 
-## 4. 규칙 PR로 새것을 막는다
+## 4. Block the new with a rule PR
 
-규칙만 담은 PR을 기준 브랜치로 올린다(옛 위반을 고치는 코드는 넣지 않는다). PR 본문에 교정 사유와 `audit` 건수를 적는다.
-`lint.json`은 사용자가 머지한다(자동 머지 정책이 `.agent-loop/**`를 막는다). 머지된 뒤로는 조각 검사와 기준 브랜치 PR CI가 새로 더한 줄을 막는다.
+Open a PR containing only the rule against the base branch (do not include code that fixes the old violations). Write the correction reason and the `audit` count in the PR body.
+The user merges it. After it merges, the slice check and the base-branch PR CI block newly added lines.
 
-## 5. 옛것을 치운다
+## 5. Clear the old
 
-`audit`가 0건이면 끝이다. 아니면 `loop-refactor` 스킬로 정리 루프를 계획한다. 출발점은 `lint_rules.py audit --json`의 목록이다.
-수용 기준은 "`audit`에서 이 규칙의 건수가 0이 된다"처럼 기계로 확인할 수 있게 쓴다. 일부러 남길 곳은 사용자와 정해 규칙의 `allow`에 넣는다.
+If `audit` shows 0, you are done. Otherwise plan a cleanup loop with the `loop-refactor` skill. The starting point is the list from `lint_rules.py audit --json`.
+Write the acceptance criteria so a machine can check them, such as "the count for this rule in `audit` becomes 0". Decide with the user the places to keep on purpose and put them in the rule's `allow`.
 
-## 6. 글을 줄인다
+## 6. Shorten the prose
 
-같은 내용이 `CLAUDE.md`나 스킬에 글로 있으면 규칙으로 옮겼다고 한 줄로 줄이거나 지운다. 같은 규칙을 두 곳에 두지 않는다.
+If the same content is in `CLAUDE.md` or a skill as prose, shorten it to one line saying it moved to a rule, or delete it. Do not keep the same rule in two places.
 
-## 하지 않는 것
+## What not to do
 
-- 규칙에 맞추려고 옛 코드를 규칙 PR에서 함께 고치지 않는다. 막는 것과 치우는 것은 따로 검증한다.
-- 구현 세션은 `lint.json`을 고치지 않는다. 걸리면 코드를 고치거나, 멈추고 조정 세션에 예외를 요청한다(사용자가 규칙의 `allow`로 정한다).
-- 위반을 피하려고 패턴만 살짝 바꾼 코드(띄어쓰기, 별칭)는 회피다. 보이면 규칙을 넓히고 교정으로 다룬다.
+- Do not fix old code in the rule PR to fit the rule. Verify blocking and clearing separately.
+- The implementation session does not edit `lint.json`. If flagged, it fixes the code, or stops and asks the coordinator session for an exception (the user decides it via the rule's `allow`).
+- Code that only slightly changes the pattern to dodge a violation (spacing, aliasing) is evasion. When you see it, widen the rule and treat it as a correction.

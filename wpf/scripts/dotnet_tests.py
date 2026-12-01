@@ -1,22 +1,22 @@
-"""바뀐 테스트 파일에서 돌릴 테스트를 고르고, dotnet으로 돌려 통과·실패를 판정한다. git을 부르지 않는다(테스트 대상).
+"""Pick the tests to run from the changed test files, run them with dotnet, and rule pass or fail. Does not call git (so it is testable).
 
-조각 검사(slice_check.py)가 쓴다. 테스트 파일이 하나도 안 바뀌었으면 빌드만 확인한다.
+Used by the slice check (slice_check.py). If no test file changed, it only checks the build.
 """
 import os
 import re
 import subprocess
 import xml.etree.ElementTree as ET
 
-ATTRIBUTES = "Test|TestCase|TestCaseSource|Fact|Theory|TestMethod|DataTestMethod|WpfFact|WpfTheory|StaFact|StaTheory"  # NUnit·xUnit·MSTest
+ATTRIBUTES = "Test|TestCase|TestCaseSource|Fact|Theory|TestMethod|DataTestMethod|WpfFact|WpfTheory|StaFact|StaTheory"  # NUnit, xUnit, MSTest
 TEST_MARK = re.compile(rf"\[(?:{ATTRIBUTES})\b")
 NAMESPACE = re.compile(r"^\s*namespace\s+([\w.]+)", re.M)
 CLASS = re.compile(r"^\s*(?:(?:public|internal|private|protected|sealed|abstract|static|partial)\s+)*class\s+(\w+)", re.M)
-COMPILE_ERROR = re.compile(r"error (?:CS|MC)\d+")  # C#과 XAML 마크업 컴파일 오류
-MAX_LINES = 20  # 실패 출력은 구현 세션의 맥락으로 들어간다. 길게 싣지 않는다.
+COMPILE_ERROR = re.compile(r"error (?:CS|MC)\d+")  # C# and XAML markup compile errors
+MAX_LINES = 20  # Failure output goes into the implementation session's context. Do not make it long.
 
 
 def fixtures(source):
-    """테스트 파일 본문 → 필터에 넣을 테스트 클래스 전체 이름. 테스트 표시가 없는 파일(도우미)은 빈 목록."""
+    """Test file source -> full test class names for the filter. A file with no test marker (a helper) gives an empty list."""
     if not TEST_MARK.search(source):
         return []
     space = NAMESPACE.search(source)
@@ -25,7 +25,7 @@ def fixtures(source):
 
 
 def project(root, path):
-    """테스트 파일이 속한 프로젝트(가장 가까운 위 폴더의 .csproj). 없으면 ""(저장소 루트의 솔루션)."""
+    """The project a test file belongs to (the .csproj in the nearest folder above). If none, "" (the solution at the repository root)."""
     folder = os.path.dirname(path)
     while True:
         full = os.path.join(root, folder)
@@ -38,7 +38,7 @@ def project(root, path):
 
 
 def plan(root, paths):
-    """바뀐 테스트 파일 경로들 → {테스트 프로젝트: [테스트 클래스 전체 이름...]}. 돌릴 테스트가 없으면 빈 dict."""
+    """Changed test file paths -> {test project: [full test class names...]}. Empty dict if there is nothing to run."""
     chosen = {}
     for path in paths:
         if not path.endswith(".cs"):
@@ -51,13 +51,13 @@ def plan(root, paths):
 
 
 def label(target):
-    """결과·로그 파일 이름에 쓰는 이름. target이 None이면 빌드만 하는 실행이다."""
+    """The name used for result and log file names. If target is None, the run only builds."""
     return "build" if target is None else os.path.splitext(os.path.basename(target))[0] or "tests"
 
 
 def command(root, out, target, names=()):
-    """dotnet 명령. target이 None이면 빌드만 확인한다. 저장소 루트를 주면 dotnet이 거기의 솔루션을 찾는다."""
-    # shortcut: VSTest 방식의 dotnet test만 안다(--filter, trx 로거), Microsoft.Testing.Platform으로 옮긴 저장소가 생기면 명령을 가른다.
+    """The dotnet command. If target is None, it only checks the build. Given the repository root, dotnet finds the solution there."""
+    # shortcut: only the VSTest-style dotnet test is known (--filter, trx logger); split the command if a repository moves to Microsoft.Testing.Platform.
     if target is None:
         return ["dotnet", "build", root, "-nologo"]
     return ["dotnet", "test", os.path.join(root, target) if target else root, "--nologo",
@@ -66,7 +66,7 @@ def command(root, out, target, names=()):
 
 
 def execute(cmd, log):
-    """명령을 돌리고 출력을 log에 남긴다."""
+    """Run the command and write its output to log."""
     with open(log, "w", encoding="utf-8") as file:
         return subprocess.run(cmd, stdout=file, stderr=subprocess.STDOUT)
 
@@ -82,24 +82,24 @@ PASS, FAIL, COMPILE, UNKNOWN = "pass", "fail", "compile", "unknown"
 
 
 def judge(target, code, results, log):
-    """실행 한 번의 판정 → (상태, 보고 줄들). results(trx)·log는 그 실행이 남긴 파일 경로다.
-    상태: PASS, FAIL(테스트가 실패), COMPILE(컴파일 오류), UNKNOWN(테스트를 돌리지 못했거나 필터에 맞는 것이 없음)."""
-    name = "빌드" if target is None else label(target)
+    """The ruling on one run -> (status, report lines). results (trx) and log are the file paths that run left.
+    Status: PASS, FAIL (a test failed), COMPILE (compile error), UNKNOWN (the tests could not run, or nothing matched the filter)."""
+    name = "build" if target is None else label(target)
     errors = _compile_errors(log)
     if errors:
-        return COMPILE, [f"{name}: 컴파일 오류 {len(errors)}건"] + errors[:MAX_LINES]
+        return COMPILE, [f"{name}: {len(errors)} compile errors"] + errors[:MAX_LINES]
     if target is None:
-        return (PASS, ["빌드 통과"]) if code == 0 else (UNKNOWN, [f"빌드 실패(dotnet 종료 코드 {code})"])
+        return (PASS, ["Build passed"]) if code == 0 else (UNKNOWN, [f"Build failed (dotnet exit code {code})"])
     if not os.path.exists(results):
-        return UNKNOWN, [f"{name}: 결과 파일이 없다(dotnet 종료 코드 {code}). 필터에 맞는 테스트가 없거나 돌리지 못했다. 로그를 본다"]
+        return UNKNOWN, [f"{name}: no result file (dotnet exit code {code}). Either no test matched the filter or the run failed. Check the log"]
     root = ET.parse(results).getroot()
     counters = root.find(".//{*}Counters")
     total, passed, failed = (int(counters.get(key, 0)) if counters is not None else 0 for key in ("total", "passed", "failed"))
     if total == 0:
-        return UNKNOWN, [f"{name}: 필터에 맞는 테스트가 0개다"]
+        return UNKNOWN, [f"{name}: 0 tests match the filter"]
     if code == 0 and passed == total:
-        return PASS, [f"{name} 통과 {passed}/{total}"]
-    lines = [f"{name} 실패 {total - passed}/{total}(dotnet 종료 코드 {code})"]
+        return PASS, [f"{name} passed {passed}/{total}"]
+    lines = [f"{name} failed {total - passed}/{total} (dotnet exit code {code})"]
     for case in root.findall(".//{*}UnitTestResult"):
         if case.get("outcome") != "Passed":
             message = (case.findtext(".//{*}Message") or "").strip().splitlines()
@@ -108,11 +108,11 @@ def judge(target, code, results, log):
 
 
 def run(root, out, chosen, runner=execute):
-    """chosen({테스트 프로젝트: 테스트 클래스들})을 차례로 돌린다. 비어 있으면 빌드만 확인한다. 첫 실패에서 멈춘다 → (상태, 보고 줄들)."""
+    """Run chosen ({test project: test classes}) in turn. If empty, only check the build. Stops at the first failure -> (status, report lines)."""
     lines = []
     for target, names in list(chosen.items()) or [(None, ())]:
         results, log = (os.path.join(out, f"{label(target)}.{kind}") for kind in ("trx", "log"))
-        for stale in (results, log):  # 이번 실행이 못 만들면 옛 결과가 통과처럼 보이는 것을 막는다
+        for stale in (results, log):  # Stops an old result from looking like a pass when this run fails to produce one
             if os.path.exists(stale):
                 os.remove(stale)
         status, report = judge(target, runner(command(root, out, target, names), log).returncode, results, log)

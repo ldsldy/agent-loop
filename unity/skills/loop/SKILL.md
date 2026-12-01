@@ -1,110 +1,97 @@
 ---
 name: loop
-description: 마일스톤 하나를 루프 브랜치로 열어 조각 PR로 나눠 끝까지 돌리는 오케스트레이터 절차. "루프", "다음 큰 단위", "마일스톤 시작", 루프의 조각·리뷰·머지·cleanup 다음 행동을 정할 때 쓴다.
+description: Orchestrator procedure that opens one milestone as a loop branch, splits it into slice PRs, and runs it to the end. Use for "루프", "다음 큰 단위", "마일스톤 시작", and when deciding the next action for a loop's slices, review, merge, or cleanup (loop, milestone unit, slice PR, orchestrator).
 ---
 
-# 루프 오케스트레이터
+# Loop orchestrator
 
-큰 단위(GitHub 마일스톤 하나 = 루프 브랜치 하나)를 고르고, 조각으로 나눠 구현 세션에 차례로 넘기고, 검사와 리뷰를 돌리고, 끝나면 정리한다.
-조정 세션은 순서와 정리만 정한다. 통과·실패는 기계 검사와 리뷰가, 제품 판단은 사용자가 정한다. Unity 저장소 전용이다.
+Pick a milestone unit (one GitHub milestone = one loop branch), split it into slices, hand them to the implementation session one at a time, run checks and reviews, and clean up at the end.
+The coordinator session decides only order and cleanup. Pass/fail is decided by machine checks and reviews; product judgment is decided by the user. This plugin is for Unity repositories only.
 
-저장소 값은 `.agent-loop/`에 있다(`config.json`, `models.json`, `rubric.json`). 없으면 `loop-init` 스킬로 먼저 만든다.
-프로젝트 규칙(설계 원칙, 테스트 규칙)은 저장소 `CLAUDE.md`가 정본이다. 명령은 저장소 루트에서 돌린다. 아래 `$L`은 `${CLAUDE_PLUGIN_ROOT}/scripts`다.
+Repository values live in `.agent-loop/` (`config.json`, `models.json`, `rubric.json`). If they are missing, create them first with the `loop-init` skill.
+Project rules (design principles, test rules) are defined by the repository `CLAUDE.md`. Run commands from the repository root. `$L` below is `${CLAUDE_PLUGIN_ROOT}/scripts`.
 
-## 흐름
+## Flow
 
 ```
-pick → (사용자 승인) loop/<이름> → 설계: 조각 목록
-     → 조각마다 차례로: 구현 → 조각 검사 → PR(→loop, CI 없음) → 기계 판정·최소 리뷰 → 머지
-     → 전부 머지되면 루프 → 기준 브랜치 PR(유일한 CI) → 상세 리뷰(미달이면 개선 조각 → 개선분 재리뷰) → 사용자가 머지
+pick → (user approval) loop/<name> → design: slice list
+     → for each slice in turn: implement → slice check → PR (→loop, no CI) → machine verdict / minimal review → merge
+     → when all are merged: loop → base branch PR (the only CI) → detailed review (if short, improvement slices → re-review of the improvements) → the user merges
 ```
 
-1. **고르기**: `python -I "$L/orchestrator.py" status`로 마일스톤별 막힘을 보고 `pick`으로 고른다.
-   마일스톤의 열린 이슈가 전부 `ready-for-agent`이고 마일스톤 밖의 열린 이슈에 막히지 않았을 때(본문 `Blocked by: #N`)만 시작할 수 있다.
-   `human` 라벨 이슈는 가져가지 않는다. 시작할 것이 없으면 막힌 이유를 보고하고 멈춘다.
-2. **시작**: 사용자 승인을 받아 기준 브랜치에서 `loop/<이름>`을 만든다(`config.loop_branch_ruleset`이 있으면 잠깐 끄고 만든 뒤 다시 켠다).
-   `orchestrator.py start --milestone <번호> --branch loop/<이름>`이 상태 파일(`<git 공용 폴더>/agent-loop/loop/<이름>.json`, worktree들이 함께 본다)을 만든다.
-   그 뒤로는 `orchestrator.py next --unit <이름>`이 지금 할 일과 모델을 JSON으로 알려 준다. 조각의 진행은 저장하지 않고 PR에서 읽는다.
-3. **나누기**: 설계 세션이 조각 목록(JSON 배열)을 쓰고 `orchestrator.py plan --unit <이름> --slices <파일>`로 넣는다. 조각은 따로 PR·리뷰할 수 있을 만큼 작게 나눈다.
-   조각마다 `id`·`title`·`issues`·`acceptance`·`files`·`complexity`(simple|medium|complex)·`depends_on`과 아래 "증명 계약"의 `kind`·`guards`·`retire`를 적는다.
-   `files`(파일이나 폴더)는 범위의 기계 판정에, `complexity`는 구현 모델과 리뷰 생략 여부에 쓰이므로 실제대로 적는다.
-4. **구현**: 구현 세션에 조각을 하나씩 SendMessage로 맡긴다. 세션은 `origin/loop/<이름>`에서 `task/<루프 이름>-<조각 id>`를 다시 파고(`git switch -C`) 구현한다.
-   push 전에 그 worktree에서 `python -I "$L/slice_check.py"`(조각 검사)를 통과시키고, 통과한 상태 그대로 전부 커밋해 PR을 올린다. PR 본문에 수용 기준을 적는다.
-   통과 기록이 없는 트리는 훅이 `git push`를 막는다. 제품 동작을 정해야 하는 선택이 나오면 그 조각은 멈추고 사용자에게 묻는다.
-   계획에 없는 기존 테스트가 변경을 막으면 코드를 테스트에 맞춰 굽히지 않고 멈춰서 조정 세션에 판정을 요청한다(아래 "증명 계약").
-5. **머지**: `bash "$L/pr_chain.sh" <루프 이름> <PR>`이 조각 검사 기록 확인 → 최소 리뷰 → 머지 → 브랜치 정리 → `next` 출력을 잇는다(`loop-review` 스킬).
-   통과면 묻지 않고 머지한다. 리뷰 대상 경로 밖의 변경(`skipped`)은 사용자 검토로 머지한다.
-6. **정리**: `python -I "$L/orchestrator.py" cleanup`이 PR이 머지된 `task/*` 브랜치(로컬·원격)만 지운다. 그 브랜치를 쓰던 worktree는 detach한다.
-   지우기 전에 남길 결과는 PR 코멘트에 둔다.
-7. **상세 리뷰**: 조각이 전부 머지되면 루프 → 기준 브랜치 PR을 열고 그 PR의 CI run으로 상세 리뷰를 돌린다(`loop-review` 스킬). 상태 파일을 `--unit`으로 준다.
-   결과는 `orchestrator.py record --unit <이름> --detailed passed|failed --verdict <verdict.json>`로 남긴다.
-   미달이면 리뷰어 issues를 개선 조각으로 만들어 `plan --improvement`로 넣고 4~5를 거친다. 그 뒤의 상세 리뷰는 `next`가 준 `previous`를 `--previous`로 넘긴다.
-   개선 횟수가 `rubric.json`의 `max_improvements`에 닿으면 `next`가 stop을 낸다.
-   상세 리뷰가 루프를 건너 같은 종류를 또 지적하면 글로 다시 당부하지 않고 `loop-correct` 스킬로 규칙을 만든다.
-8. **끝**: 통과하면 사용자에게 네 가지를 알린다. 점수와 남은 지적, 물러난 테스트와 그 이유(`next`의 `retired`), 허용된 모양 예외,
-   모양 변화(`python -I "$L/shape.py" report --base origin/<기준 브랜치>`: 파일·타입 수의 증감과 새 폴더·없어진 폴더).
-   폴더 구조는 리뷰어가 채점하지 않고 사용자가 이 보고로 본다. 기준 브랜치 머지는 사용자가 한다.
+1. **Pick**: run `python -I "$L/orchestrator.py" status` to see what blocks each milestone, then choose with `pick`.
+   A milestone can start only when all its open issues are `ready-for-agent` and none is blocked by an open issue outside the milestone (`Blocked by: #N` in the body).
+   Do not take issues labeled `human`. If nothing can start, report why it is blocked and stop.
+2. **Start**: with the user's approval, create `loop/<name>` from the base branch (if `config.loop_branch_ruleset` exists, turn it off briefly, create the branch, and turn it back on).
+   `orchestrator.py start --milestone <number> --branch loop/<name>` creates the state file (`<git common dir>/agent-loop/loop/<name>.json`, shared by all worktrees).
+   After that, `orchestrator.py next --unit <name>` tells you the current job and model as JSON. Slice progress is not stored; it is read from the PRs.
+3. **Split**: the design session writes the slice list (a JSON array) and loads it with `orchestrator.py plan --unit <name> --slices <file>`. Make slices small enough to PR and review separately.
+   For each slice write `id`, `title`, `issues`, `acceptance`, `files`, `complexity` (simple|medium|complex), `depends_on`, and the `kind`, `guards`, `retire` of the "Proof contract" below.
+   `files` (files or folders) is used for the machine scope check, and `complexity` for the implementation model and for whether review may be skipped, so write them truthfully.
+4. **Implement**: hand slices to the implementation session one at a time with SendMessage. The session re-cuts `task/<loop name>-<slice id>` from `origin/loop/<name>` (`git switch -C`) and implements.
+   Before pushing, pass `python -I "$L/slice_check.py"` (the slice check) in that worktree, commit everything exactly as it passed, and open the PR. Write the acceptance criteria in the PR body.
+   If a choice comes up that needs a product-behavior decision, stop that slice and ask the user.
+5. **Merge**: `bash "$L/pr_chain.sh" <loop name> <PR>` chains: slice check record check → minimal review → merge → branch cleanup → `next` output (the `loop-review` skill).
+6. **Cleanup**: if `next` returns cleanup, run `python -I "$L/orchestrator.py" cleanup`.
+7. **Detailed review**: when all slices are merged, open the loop → base branch PR and run the detailed review on that PR's CI run (the `loop-review` skill). Pass the state file with `--unit`.
+   Record the result with `orchestrator.py record --unit <name> --detailed passed|failed --verdict <verdict.json>`.
+   If it falls short, turn the reviewer's issues into improvement slices, load them with `plan --improvement`, and go through 4-5. Later detailed reviews pass the `previous` that `next` gave as `--previous`.
+   When the number of improvements reaches `max_improvements` in `rubric.json`, `next` issues stop.
+   If the detailed review flags the same kind of issue again across loops, do not just repeat the instruction in prose; make a rule with the `loop-correct` skill.
+8. **End**: on pass, tell the user four things: the score and remaining findings; retired tests and their reasons (`retired` in `next`); allowed shape exceptions;
+   and the shape change (`python -I "$L/shape.py" report --base origin/<base branch>`: change in file and type counts, new and removed folders; the user judges folders here).
+   The user merges into the base branch.
 
-## 증명 계약
+## Proof contract
 
-조각이 끝났다는 것은 설계가 적은 계약을 조각 검사가 전부 통과시켰다는 뜻이다. 설계 세션이 조각마다 적는다.
+A slice is done when the slice check has passed everything in the contract the design wrote. The design session writes it for each slice.
 
-| 필드 | 뜻 | 조각 검사가 하는 일 |
+| Field | Meaning | What the slice check does |
 | --- | --- | --- |
-| `kind` | `change`는 행동을 바꾸는 조각, `keep`은 행동을 지키는 조각(리팩터링·정리·에셋 이동). 섞이면 조각을 나눈다 | `change`는 이 조각의 테스트를 구현 전 코드에 얹어 한 번 더 돌린다. 거기서 실패하거나 컴파일되지 않아야 한다(구현 전에도 통과하는 테스트는 아무것도 증명하지 않는다) |
-| `guards` | 이 조각 뒤에도 고치지 않은 채 통과해야 하는 기존 테스트 파일 | 함께 돌린다. 건드리면 실패다 |
-| `retire` | 이 조각이 고쳐 쓰거나 지워도 되는 기존 테스트 파일과 이유 `{경로: 이유}` | 여기 없는 기존 테스트를 고치거나 지우면 실패다 |
-| `allow` (선택) | 모양 규칙의 예외와 이유 `{대상: 이유}`. 대상은 타입 이름, 타입.멤버, 파일 경로, 폴더 이름 | 그 대상의 모양 위반을 통과시키고 기록에 남긴다 |
+| `kind` | `change` is a slice that changes behavior; `keep` is a slice that preserves behavior (refactoring, cleanup, asset moves). If mixed, split the slice | For `change`, it puts this slice's tests on the pre-implementation code and runs once more. They must fail or fail to compile there (a test that passes even before the implementation proves nothing) |
+| `guards` | Existing test files that must still pass unmodified after this slice | Runs them together. Touching them fails the check |
+| `retire` | Existing test files this slice may rewrite or delete, with reasons `{path: reason}` | Modifying or deleting an existing test not listed here fails the check |
+| `allow` (optional) | Exceptions to the shape rules, with reasons `{target: reason}`. A target is a type name, type.member, file path, or folder name | Lets that target's shape violation pass and records it |
 
-- **지킴이는 공개된 입구로 행동을 확인하는 테스트만 세운다.** 내부 구조를 들여다보는 테스트를 지킴이로 세우면 그것이 리팩터링을 막는다.
-- **물러나는 테스트는 설계 때 정한다.** 이유는 둘 중 하나다. 없애거나 바꿀 구조에 묶였거나, spec이 그 동작을 바꿨거나. 판정 기준은 저장소 `CLAUDE.md`의 테스트 규칙이다.
-- **구현 중에 계획에 없는 테스트가 막으면 멈춘다.** 구현 세션은 테스트를 통과시키려고 옛 구조를 남기지 않고, 테스트를 조용히 고치지도 않는다.
-  조정 세션이 그 테스트가 실제 회귀를 잡았는지 옛 구조에 묶였는지 `CLAUDE.md`로 판정한다. 옛 구조 의존이면 상태 파일의 그 조각 `retire`에 이유와 함께 더하고 계속하게 한다.
-  spec이 정한 동작을 바꾸는 일이면 사용자에게 묻는다.
-- **멈춤 예산**: 조각 검사가 같은 조각에서 3번 실패하면 더 돌지 않는다. 구현 세션이 실패를 보고하면 조정 세션이 원인을 보고 방향을 정한 뒤 `--again`으로 다시 열게 한다.
-  실패 기록은 `<git 공용 폴더>/agent-loop/slice-check/attempts/`에 남는다.
+- **Set up as guards only tests that check behavior through the public entry point.** A guard that looks inside internal structure would block refactoring.
+- **Decide retired tests at design time.** The reason is one of two: it was tied to a structure that will be removed or changed, or the spec changed that behavior. The criterion for judging is the test rules in the repository `CLAUDE.md`.
+- **If a test not in the plan blocks you during implementation, stop.** The implementation session must not keep the old structure to make the test pass, and must not quietly edit the test.
+  The coordinator session judges, by `CLAUDE.md`, whether that test caught a real regression or was tied to the old structure. If it depends on the old structure, add it with a reason to that slice's `retire` in the state file and let work continue.
+  If it means changing behavior the spec defined, ask the user.
+- **Stop budget**: if the slice check fails three times on the same slice, do not loop further. When the implementation session reports the failure, the coordinator session looks at the cause, decides a direction, and reopens it with `--again`.
 
-## 모양 규칙
+## Shape rules
 
-조각이 새로 만드는 파일과 타입에 건다(`shape.py`, 설정은 `config.shape`). 이미 있는 코드를 규칙에 맞추는 일은 `loop-refactor` 스킬로 계획한다. 설계 세션은 이 규칙에 맞게 `files`를 적고, 구현 세션은 어기면 고친다.
-정당한 예외는 구현 세션이 멈추고 조정 세션에 요청한다. 조정 세션이 맞다고 보면 상태 파일의 그 조각 `allow`에 이유와 함께 더한다.
+`shape.py` applies them to files and types a slice newly creates; its messages say how to fix each violation. The design session writes `files` to fit them. Existing code is brought into line with the `loop-refactor` skill.
 
-- **파일**: 클래스 하나에 파일 하나. 새 `.cs` 파일은 설계가 `files`에 적은 것만 만든다.
-  enum·struct·delegate 하나만을 위한 파일을 만들지 않는다. 여러 곳이 쓰면 영역의 타입 모음 파일에, 한 클래스만 쓰면 그 클래스 파일에 둔다.
-- **미리 만들지 않는다**: 인터페이스는 서로 다른 구현이 지금 둘 이상일 때만, 베이스 클래스는 자식이 지금 둘 이상일 때만 만든다.
-  구현이 하나뿐인 인터페이스는 외부 경계(네트워크·파일·시간)에만 `allow`로 허용한다. `virtual`·`abstract` 멤버는 재정의하는 곳이 있어야 한다.
-- **상속**: 같은 것의 변형이 둘 이상이면 베이스 클래스로 공통을 모은다. 인터페이스는 계통이 다른 클래스에 걸친 능력에만 쓴다.
-  프로젝트 안 상속 깊이는 3단까지다. 상속받지 않는 클래스는 `sealed`로 닫는다. `abstract` 클래스 이름은 `…Base`로 끝낸다.
-- **Unity 객체 상속**: 베이스와 자식이 같은 메시지(`Awake`·`Start` 등)를 선언하면 베이스는 `protected virtual`, 자식은 `override`하고 `base`를 부른다.
-  일반 C# 클래스 계통을 베이스 타입으로 직렬화하는 필드에는 `[SerializeReference]`를 쓴다. 자식은 베이스의 직렬화 필드 이름을 다시 쓰지 않는다.
-- **폴더**: 영역 아래 역할, 깊이 3단 이하, `config.shape.folder_names`에 있는 이름만 쓴다.
-- **에셋**: 이미 있던 에셋의 `.meta` GUID를 바꾸지 않는다.
+- New `.cs` files exist only if the design listed them in the slice's `files`.
+- Folders are role under area, within `config.shape` (depth and folder names).
+- Judgment, not checked by the machine: one class per file; gather variants of the same thing into a base class; use interfaces only for capabilities that cut across unrelated class hierarchies.
 
-## 줄 린트
+## Line lint
 
-저장소가 교정한 안티패턴은 `.agent-loop/lint.json`의 규칙이다(`loop-correct` 스킬이 만든다). 조각 검사가 이 조각이 더한 줄에만 건다(`lint_rules.py`).
-구현 세션은 걸리면 메시지대로 고친다. 정당한 예외라고 보면 멈추고 조정 세션에 알린다. 예외는 사용자 교정의 예외라 사용자가 정한다.
-사용자가 허락하면 그 규칙의 `allow`(`{경로 글롭: 이유}`)에 더하는 PR을 기준 브랜치에 올리고, 머지되면 루프 브랜치를 기준 브랜치와 맞춘다. 조각의 `allow`는 줄 린트에 쓰지 않는다(CI가 볼 수 없다).
-규칙은 갈라진 지점의 `lint.json`을 읽는다. 구현 세션은 `lint.json`을 고치지 않는다. 규칙과 예외는 사용자가 머지하는 PR로만 바뀐다.
+The rules in `.agent-loop/lint.json` apply to lines a slice adds. A lint exception is the user's call: a PR to the base branch that adds it to the rule's `allow`, then bring the loop branch up to date with the base branch. A slice's `allow` does not apply to lint.
+A new comment is only one line `// WHY: <reason>` for what the code cannot show; do not explain a workaround in a comment, fix the root cause.
 
-## 사용자에게 묻고 멈추는 곳
+## Where to ask the user and stop
 
-큰 단위 시작, 제품 동작 선택(spec이 정한 동작을 바꾸는 테스트 판정 포함), 리뷰를 건너뛴 PR 머지, 줄 린트의 예외, 기준 브랜치 머지, 개선 한도를 넘긴 미달.
-그 밖에는 멈추지 않는다. 루프 하나는 시작 승인부터 상세 리뷰 보고까지 사용자 턴 없이 돈다.
+Starting a milestone unit, product-behavior choices (including a test ruling that changes behavior the spec defined), merging a PR whose review was skipped, line-lint exceptions, merging into the base branch, and falling short past the improvement limit.
+Do not stop anywhere else. A loop runs from start approval to the detailed review report with no user turn.
 
-## 세션 운영
+## Session operation
 
-Desktop 앱은 자동 이벤트(다른 세션의 보고, 백그라운드 완료)로 시작된 턴에서 새 세션을 열지 못한다. 그래서 세션은 **사용자 턴인 시작 승인 턴에 연다.**
+The Desktop app cannot open a new session in a turn started by an automatic event (another session's report, a background completion). So **open sessions in the start-approval turn, which is a user turn.**
 
-- **여는 것**: 설계 세션 하나와 구현 세션 하나(`use_worktree`, `source_branch: loop/<이름>`). 구현 세션 브리핑은 "조정 세션의 메시지 전까지 대기"다.
-  구현 세션은 하나만 둔다. Unity 프로젝트 하나는 한 번에 한 Unity만 열 수 있고 worktree마다 `Library`를 새로 만들어야 해서, 조각은 차례로 돈다.
-- **조각 시작**: `next`가 implement를 내면 그 세션에 조각 id, 상태 파일 위치, 설계 메모,
-  `git fetch origin && git switch -C task/<루프 이름>-<조각 id> origin/loop/<이름>`을 SendMessage로 보낸다.
-  `next`가 준 모델이 세션의 지금 모델과 다르면 보내기 전에 `set_session_model`로 바꾼다. 바꾸지 못하면 그대로 진행하고 PR 코멘트에 적는다.
-- **조각 사이**: 조각 PR이 머지되면 다음 조각을 보내기 전에 구현 세션을 `clear_session`으로 비운다. 조각의 상태는 git과 상태 파일에 있어 잃는 것이 없다.
-  거부되면 그대로 진행한다.
-- **머지 잇기**: `pr_chain.sh`를 백그라운드로 돌리고, 끝나면 출력을 읽어 같은 턴에 다음 조각까지 보낸다.
-  `slice-check=missing`이나 `minimal=fail`이면 PR 코멘트의 이유를 구현 세션에 보내 고치게 하고, 고친 커밋이 올라오면 다시 돌린다(리뷰는 커밋마다 따로다).
-  리뷰어가 권한 부족으로 unknown을 내면 조정 세션이 직접 확인해 근거와 함께 정정한다.
-- 조정 세션의 체크아웃은 상세 리뷰 때 detached로 바뀐다. 끝나면 `loop/<이름>`으로 돌아와 `git pull --ff-only`를 한다.
-- 다 쓴 세션(설계는 plan 뒤, 구현은 루프 끝)은 보관한다.
+- Write everything the user reads in Korean: PR titles, bodies and comments, issues, commit messages, and reports to the user. Agent-facing material (prompts, slice lists, state files, notes between sessions) is English.
+- **What to open**: one design session and one implementation session (`use_worktree`, `source_branch: loop/<name>`). The implementation session briefing is "wait until the coordinator session's message".
+  Keep only one implementation session. A Unity project can have only one Unity open at a time and every worktree must rebuild `Library`, so slices run one after another.
+- **Starting a slice**: when `next` returns implement, send that session via SendMessage the slice id, the state file location, the design notes,
+  and `git fetch origin && git switch -C task/<loop name>-<slice id> origin/loop/<name>`.
+  If the model `next` gave differs from the session's current model, change it with `set_session_model` before sending. If it cannot be changed, proceed as is and note it in a PR comment.
+- **Between slices**: when a slice PR merges, clear the implementation session with `clear_session` before sending the next slice. A slice's state is in git and the state file, so nothing is lost.
+  If refused, proceed as is.
+- **Chaining the merge**: run `pr_chain.sh` in the background, and when it ends read the output and send the next slice in the same turn.
+  On `slice-check=missing` or `minimal=fail`, send the reason from the PR comment to the implementation session to fix, and when the fix commit arrives, run it again (review is separate per commit).
+  If the reviewer returns unknown for lack of permission, the coordinator session checks it directly and corrects it with evidence.
+- The coordinator session's checkout becomes detached during the detailed review. When it ends, return to `loop/<name>` and run `git pull --ff-only`.
+- Archive finished sessions (design after plan, implementation at the end of the loop).
