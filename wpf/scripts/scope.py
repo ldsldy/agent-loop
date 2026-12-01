@@ -1,7 +1,7 @@
-"""변경 경로 판정. 리뷰 대상인지(config.review_paths)와 테스트만 바뀌었는지(config.test_globs).
+"""변경 경로 판정. 리뷰 대상인지(config.review_paths, config.asset_globs)와 리뷰 없이 머지할 조각인지(테스트·자산만 바뀜).
 
     git diff --name-only --no-renames <base>...<head> | python -I scope.py review       # true / false
-    gh pr view <N> --json files -q '.files[].path' | python -I scope.py tests-only     # true / false
+    gh pr view <N> --json files -q '.files[].path' | python -I scope.py no-review      # true / false
 """
 import fnmatch
 import os
@@ -15,10 +15,11 @@ from loopconfig import CONFIG  # noqa: E402
 import review_scope  # noqa: E402
 
 REVIEW_PATHS = tuple(CONFIG["review_paths"])
+ASSET_GLOBS = tuple(CONFIG.get("asset_globs", ()))
 
 
 def touches_review(paths):
-    return review_scope.touches_review(paths, REVIEW_PATHS)
+    return review_scope.touches_review(paths, REVIEW_PATHS, ASSET_GLOBS)
 
 
 def is_test(path):
@@ -26,13 +27,23 @@ def is_test(path):
     return any(fnmatch.fnmatchcase(path, glob) for glob in CONFIG["test_globs"])
 
 
-def tests_only(paths):
-    """테스트 파일만 바뀌었는가. 빈 목록은 테스트만으로 보지 않는다(파일 목록을 못 읽은 경우)."""
+def is_asset(path):
+    return review_scope.is_asset(path, ASSET_GLOBS)
+
+
+def assets_only(paths):
+    """자산(config.asset_globs)만 바뀌었는가. 빈 목록은 아니다(파일 목록을 못 읽은 경우)."""
     paths = [path.strip() for path in paths if path.strip()]
-    return bool(paths) and all(is_test(path) for path in paths)
+    return bool(paths) and all(is_asset(path) for path in paths)
 
 
-CHECKS = {"review": touches_review, "tests-only": tests_only}
+def no_review(paths):
+    """테스트·자산 파일만 바뀌었는가. 이런 조각 PR은 최소 리뷰 없이 머지한다. 빈 목록은 아니다."""
+    paths = [path.strip() for path in paths if path.strip()]
+    return bool(paths) and all(is_test(path) or is_asset(path) for path in paths)
+
+
+CHECKS = {"review": touches_review, "no-review": no_review}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in CHECKS:

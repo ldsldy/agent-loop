@@ -2,6 +2,7 @@
   "base_branch": "develop",
   "review_paths": ["Assets/", "Packages/", "ProjectSettings/", ".github/workflows/editmode-tests.yml"],
   "test_globs": ["*/Tests/*"],
+  "asset_globs": ["*.png", "*.png.meta", "*.wav"],
   "stats_only_globs": ["*.asset", "*.unity", "*.prefab", "*.meta", "*.csv", "*.json", "*.html", "*.png", "*.py", "*.md"],
   "full_diff_dirs": ["Packages", "ProjectSettings"],
   "context_files": ["CLAUDE.md", "docs/agents/review-evidence.md"],

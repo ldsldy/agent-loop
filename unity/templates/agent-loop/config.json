@@ -2,6 +2,7 @@
   "base_branch": "develop",
   "review_paths": ["src/"],
   "test_globs": ["*/tests/*", "*/test/*"],
+  "asset_globs": ["*.png", "*.png.meta", "*.jpg", "*.jpg.meta", "*.psd", "*.psd.meta", "*.wav", "*.wav.meta", "*.ogg", "*.ogg.meta", "*.mp3", "*.mp3.meta"],
   "stats_only_globs": ["*.json", "*.lock", "*.csv", "*.png", "*.svg", "*.md"],
   "full_diff_dirs": [],
   "context_files": ["CLAUDE.md"],

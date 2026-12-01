@@ -3,7 +3,7 @@
 # 조각 PR(→loop)은 CI를 돌리지 않는다. CI는 루프 끝 기준 브랜치 PR에서만 돈다.
 #   bash <플러그인>/scripts/pr_chain.sh <루프 이름> <PR 번호>     # 저장소 루트에서, 보통 백그라운드로. 조각은 차례로 돌므로 한 번에 하나만 돌린다
 # - 조각 검사 통과 기록이 없는 커밋은 리뷰도 머지도 하지 않는다(slice-check=missing).
-# - 최소 리뷰가 pass가 아니면 머지하지 않는다(minimal=...). 테스트 파일만 바뀐 PR(config.test_globs)은 리뷰 없이 머지한다.
+# - 최소 리뷰가 pass가 아니면 머지하지 않는다(minimal=...). 테스트·자산 파일만 바뀐 PR(config.test_globs, config.asset_globs)은 리뷰 없이 머지한다.
 # - 리뷰는 전용 worktree(.claude/worktrees/review)에서 돌린다. 원래 체크아웃은 편집기가 열고 있을 수 있어 바꾸지 않는다.
 # - 브랜치 삭제는 머지를 확인한 뒤에만 한다. 그 브랜치를 쓰던 worktree는 지우지 않고 detach한다(구현 세션이 계속 쓴다).
 U=$1; PR=$2; L=loop/$U
@@ -24,13 +24,13 @@ CHECK=$(cd "$REV" && python -I "$HERE/slice_check.py" has $SHA) || {
   exit 0; }
 echo "slice-check=pass ($CHECK)"
 # 범위 판정과 리뷰는 PR 커밋의 .agent-loop 설정으로 한다(원래 체크아웃의 설정은 다르거나 없을 수 있다).
-ONLY=$(cd "$REV" && printf '%s\n' "$FILES" | python -I "$HERE/scope.py" tests-only)
+ONLY=$(cd "$REV" && printf '%s\n' "$FILES" | python -I "$HERE/scope.py" no-review)
 case "$ONLY" in true|false) ;; *) echo "범위 판정 실패: $ONLY"; exit 1 ;; esac
-# 테스트 파일만 바뀐 PR은 최소 리뷰 없이 머지한다(loop-review 스킬 "건너뛰는 변경").
+# 테스트·자산 파일만 바뀐 PR은 최소 리뷰 없이 머지한다(loop-review 스킬 "건너뛰는 변경").
 if [ "$ONLY" = true ]; then
-  echo "minimal=skipped(tests only)"
+  echo "minimal=skipped(tests/assets only)"
   gh pr comment $PR -b "## 최소 리뷰: 생략 (${SHA:0:7})
-테스트 파일만 바뀌어 리뷰하지 않는다(loop-review 스킬 \"건너뛰는 변경\"). 조각 검사: $CHECK. 전체 테스트 근거는 루프 끝 기준 브랜치 PR의 CI." >/dev/null
+테스트·자산 파일만 바뀌어 리뷰하지 않는다(loop-review 스킬 \"건너뛰는 변경\"). 조각 검사: $CHECK. 전체 테스트 근거는 루프 끝 기준 브랜치 PR의 CI." >/dev/null
 else
 # 상태 파일의 조각(files·complexity)으로 기계 판정을 한다. 기계가 다 정하면 리뷰어를 부르지 않는다.
 STATE="$(git rev-parse --path-format=absolute --git-common-dir)/agent-loop/loop/$U.json"; [ -f "$STATE" ] || STATE=

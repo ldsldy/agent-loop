@@ -203,7 +203,7 @@ def changed_guids(root, fork, rows):
     return changed
 
 
-def check(root, is_test, runner=subprocess.run, again=False, shape_config=None):
+def check(root, is_test, runner=subprocess.run, again=False, shape_config=None, assets_only=lambda paths: False):
     branch = git("branch", "--show-current", cwd=root)
     base = loop_base(root, branch)
     if not base:
@@ -239,7 +239,9 @@ def check(root, is_test, runner=subprocess.run, again=False, shape_config=None):
         if broken:
             lines += [f"모양 규칙 위반 {len(broken)}건. 고친다. 정당한 예외면 멈추고 조정 세션에 조각의 allow에 이유를 더해 달라고 한다:"] + broken
     ok = not lines
-    if ok:
+    if ok and assets_only([path for _, path in rows]):  # 이미지·소리 같은 자산만 바뀌었으면 Unity를 돌리지 않는다(config.asset_globs)
+        lines = ["자산만 바뀌어 Unity 실행 생략"]
+    elif ok:
         ok, lines = prove(root, piece, fork, tree, rows, is_test, runner, marker)
         if ok and excused:
             lines.append(f"허용된 모양 예외: {', '.join(excused)}")
@@ -306,14 +308,14 @@ def main(argv):
         except ValueError:
             return 0
     from loopconfig import CONFIG, ROOT
-    from scope import is_test
+    from scope import assets_only, is_test
     if argv[:1] == ["has"] and len(argv) == 2:
         return has(ROOT, argv[1])
     if argv not in ([], ["--again"]):
         sys.exit("사용법: python -I slice_check.py [--again | has <커밋> | guard]")
     if runner_configured(ROOT) and ensure_runner.local_busy():
         sys.exit(CI_BUSY)
-    return check(ROOT, is_test, again=bool(argv), shape_config=CONFIG.get("shape"))
+    return check(ROOT, is_test, again=bool(argv), shape_config=CONFIG.get("shape"), assets_only=assets_only)
 
 
 if __name__ == "__main__":

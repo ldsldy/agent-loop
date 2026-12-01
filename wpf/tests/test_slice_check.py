@@ -241,6 +241,17 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(quiet(sc.check, root, is_test, fake_dotnet(calls=calls))[0], 0)
             self.assertEqual(calls, [["dotnet", "build", root, "-nologo"]])
 
+    def test_assets_only_slice_is_recorded_without_dotnet(self):
+        with slice_repo() as (root, run):
+            write(root, "src/Hero.png", "png")
+            calls = []
+            code, text = quiet(sc.check, root, is_test, fake_dotnet(calls=calls), assets_only=lambda paths: all(p.endswith(".png") for p in paths))
+            self.assertEqual((code, calls), (0, []))
+            self.assertIn("빌드·테스트 실행 생략", text)
+            run("add", "-A")
+            run("commit", "-qm", "art")
+            self.assertEqual(quiet(sc.has, root, "HEAD")[0], 0)
+
     def test_failing_test_leaves_no_record_and_reports_the_case(self):
         with slice_repo() as (root, run):
             write(root, NEW_TEST, TEST_SOURCE)

@@ -5,20 +5,30 @@
 저장소 CI의 변경 판정 잡은 플러그인 없이 기준 브랜치의 복사본과 .agent-loop/config.json만 받아 돌린다(PR이 판정을 바꾸지 못하게).
     git diff --name-only --no-renames <base>...<head> | python3 .github/scripts/review_scope.py   # true / false
 """
+import fnmatch
 import json
 import os
 import sys
 
 
-def load_review_paths(root):
+def load_scope(root):
+    """(review_paths, asset_globs). asset_globs가 없는 옛 설정은 빈 목록으로 본다."""
     with open(os.path.join(root, ".agent-loop", "config.json"), encoding="utf-8") as file:
-        return tuple(json.load(file)["review_paths"])
+        config = json.load(file)
+    return tuple(config["review_paths"]), tuple(config.get("asset_globs", ()))
 
 
-def touches_review(paths, review_paths):
-    """리뷰 대상 경로를 하나라도 건드리는가. 건드리지 않는 변경(도구·문서·에이전트 설정)은 테스트·리뷰를 건너뛴다."""
-    return any(path.strip().startswith(tuple(review_paths)) for path in paths)
+def is_asset(path, asset_globs):
+    # fnmatch의 *는 /도 맞춘다. config.test_globs와 같은 뜻이다.
+    return any(fnmatch.fnmatchcase(path, glob) for glob in asset_globs)
+
+
+def touches_review(paths, review_paths, asset_globs=()):
+    """리뷰 대상 경로를 하나라도 건드리는가. 건드리지 않는 변경(도구·문서·에이전트 설정)과
+    리뷰 대상 경로 안이라도 자산(asset_globs: 이미지·소리 등)만 바뀐 변경은 테스트·리뷰를 건너뛴다."""
+    paths = (path.strip() for path in paths)
+    return any(path.startswith(tuple(review_paths)) and not is_asset(path, asset_globs) for path in paths)
 
 
 if __name__ == "__main__":
-    print("true" if touches_review(sys.stdin, load_review_paths(os.getcwd())) else "false")
+    print("true" if touches_review(sys.stdin, *load_scope(os.getcwd())) else "false")

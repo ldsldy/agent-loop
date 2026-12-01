@@ -54,7 +54,7 @@
 - **증거 명령**: `{"title": "...", "cmd": [...]}`. 저장소 루트에서 돌고, 인자의 `{base}`·`{sha}`·`{tree}`(대상 커밋을 그대로 푼 폴더)를 바꿔 받는다.
   출력이 JSON 객체면 그 `hard_fails`가 최소 리뷰를 실패시킨다. 0이 아닌 종료는 리뷰를 멈춘다.
 - **CI 결과**: `config.ci.results_artifact`의 결과 파일(Unity는 NUnit3 XML, WPF는 TRX)을 요약한다.
-- **리뷰 대상 경로**: 값은 `config.review_paths` 한 곳, 판정 코드는 `templates/github/scripts/review_scope.py` 한 곳.
+- **리뷰 대상 경로**: 값은 `config.review_paths`와 그 안에서 빼는 자산 `config.asset_globs`, 판정 코드는 `templates/github/scripts/review_scope.py` 한 곳.
   플러그인 `scope.py`가 그 템플릿을 가져다 쓰고, 저장소 CI는 `loop-init`이 복사한 같은 파일을 돌린다.
 - **플러그인 관리 파일과 저장소 소유 파일**: `init.py`는 가드 워크플로·스크립트·`review_scope.py`를 플러그인 것으로 맞추고(`--update`),
   `.agent-loop/`와 자동 머지 정책은 처음 한 번만 씨앗을 넣는다.

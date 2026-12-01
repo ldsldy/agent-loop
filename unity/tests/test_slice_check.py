@@ -216,6 +216,17 @@ class CheckTests(unittest.TestCase):
             self.assertIn("-quit", calls[0])
             self.assertNotIn("-runTests", calls[0])
 
+    def test_assets_only_slice_is_recorded_without_unity(self):
+        with slice_repo() as (root, run):
+            write(root, "Assets/Hero.png", "png")
+            calls = []
+            code, text = quiet(sc.check, root, is_test, fake_unity(calls=calls), assets_only=lambda paths: all(p.endswith(".png") for p in paths))
+            self.assertEqual((code, calls), (0, []))
+            self.assertIn("Unity 실행 생략", text)
+            run("add", "-A")
+            run("commit", "-qm", "art")
+            self.assertEqual(quiet(sc.has, root, "HEAD")[0], 0)
+
     def test_failing_test_leaves_no_record_and_reports_the_case(self):
         with slice_repo() as (root, run):
             write(root, "Assets/Tests/EditMode/FooTests.cs", TEST_SOURCE)
