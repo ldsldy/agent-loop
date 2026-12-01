@@ -18,7 +18,7 @@ python -I "${CLAUDE_PLUGIN_ROOT}/scripts/init.py" --update   # 플러그인 관�
 ```
 
 출력의 파일마다 상태가 나온다. `.agent-loop/`와 `.github/auto-merge-policy.json`은 저장소 소유라 처음 한 번만 넣는다.
-`.github/workflows/auto-merge-guard.yml`, `.github/scripts/auto_merge_guard.py`, `.github/scripts/review_scope.py`는 플러그인 관리 파일이다. 저장소에서 고치지 않는다.
+`.github/workflows/auto-merge-guard.yml`, `.github/scripts/auto_merge_guard.py`, `.github/scripts/review_scope.py`, `.github/scripts/lint_rules.py`는 플러그인 관리 파일이다. 저장소에서 고치지 않는다.
 
 ## 2. 설정 채우기
 
@@ -40,6 +40,7 @@ python -I "${CLAUDE_PLUGIN_ROOT}/scripts/init.py" --update   # 플러그인 관�
 | `loop_branch_ruleset` (선택) | 루프 브랜치 생성을 막는 규칙 세트 `{"name", "id"}`. 시작 때 잠깐 끈다 |
 | `runner.task` (선택) | 이 PC의 self-hosted 실행기를 켜는 Windows 로그온 작업. 있으면 `gh pr create` 뒤 훅이 실행기를 확인하고, 실행기가 작업 중일 때는 조각 검사와 Unity batchmode 명령을 막는다 |
 
+`lint.json`(줄 린트 규칙)은 빈 목록으로 시작한다. 규칙은 에이전트를 교정할 때 `loop-correct` 스킬로 더한다.
 `models.json`(역할별 모델), `rubric.json`(평가표)은 씨앗 그대로 써도 된다. 평가표 그룹별 배점 합은 100이어야 한다. 프로젝트 성격에 맞게 항목 설명을 고친다.
 최소 리뷰는 평가표가 없다. 조각의 수용 기준이 곧 채점표다. 구조 그룹은 "지금 필요한 만큼"과 "파악 비용"을 보도록 짜여 있다. 확장성을 보상하는 항목을 넣지 않는다.
 `.github/auto-merge-policy.json`의 `deny`·`allow`·`test_glob`을 이 저장소 경로로 맞춘다.
@@ -55,6 +56,9 @@ python -I "${CLAUDE_PLUGIN_ROOT}/scripts/init.py" --update   # 플러그인 관�
 - `loop/**` 규칙 세트: 필수 검사에 정책의 `required_checks`(씨앗은 `auto-merge-guard`). 루프 브랜치 생성까지 막으면 `loop_branch_ruleset`에 적는다.
 - 저장소 CI에 `python -I <플러그인>/scripts/init.py --check`를 넣어 플러그인 관리 파일이 플러그인 것과 같은지 검사한다. 플러그인은 커밋 SHA로 고정해 받고(`actions/checkout`의 `ref`), 비밀 토큰으로 받으면 `persist-credentials: false`를 둔다(뒤에 PR 코드가 돈다).
 - 테스트 CI는 `base_branch`·`main`으로 가는 PR에서만 돌고, `.github/scripts/review_scope.py`가 true인 PR만 테스트한다. 결과는 `ci.results_artifact` 이름의 아티팩트로 올린다. 판정 잡은 PR 쪽이 아니라 기준 브랜치 커밋의 `review_scope.py`·`config.json`을 읽고, 두 파일과 테스트 워크플로를 `review_paths`에 넣는다(PR이 판정을 바꿔 테스트를 건너뛰지 못하게). 조각 PR(`loop/**` 대상)에서는 돌지 않게 한다.
+- 줄 린트 CI는 `base_branch`·`main`으로 가는 PR마다 돈다(리뷰 대상 경로와 상관없이). PR 쪽을 `fetch-depth: 0`으로 체크아웃하고, 스크립트와 규칙은 기준 브랜치 커밋의 것을 꺼내 쓴다(PR이 규칙을 지워 빠져나가지 못하게):
+  `git show <base>:.github/scripts/lint_rules.py > $RUNNER_TEMP/lint_rules.py`, `git show <base>:.agent-loop/lint.json > $RUNNER_TEMP/lint.json`(없으면 이 단계를 건너뛴다),
+  `git -c core.quotepath=false diff -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ -M <base>...<head> | python3 $RUNNER_TEMP/lint_rules.py new --rules $RUNNER_TEMP/lint.json`. 루프를 거치지 않고 바로 올린 PR도 여기서 막힌다.
 
 ## 4. 에이전트 규칙
 

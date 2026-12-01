@@ -389,6 +389,36 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(code, 0, text)
             self.assertIn("허용된 모양 예외: ILink", text)
 
+    def test_added_line_hitting_a_lint_rule_fails_before_the_build_unless_the_rule_allows_its_path(self):
+        rule = {"id": "no-suppress", "why": "교정", "globs": ["*.cs"], "pattern": "#pragma warning disable",
+                "message": "원인을 고친다", "bad": "#pragma warning disable CS1", "good": "x();"}
+        for allow, expected in (({}, 1), ({CODE: "외부 생성 코드"}, 0)):
+            with slice_repo() as (root, run):
+                write(root, ".agent-loop/lint.json", json.dumps({"rules": [{**rule, "allow": allow}]}))
+                run("add", "-A")
+                run("commit", "-qm", "rules")
+                run("update-ref", "refs/remotes/origin/loop/demo", "HEAD")
+                write(root, CODE, "#pragma warning disable CS0618\nclass A {}\n")
+                write(root, ".agent-loop/lint.json", json.dumps({"rules": []}))
+                calls = []
+                code, text = quiet(sc.check, root, is_test, fake_dotnet(calls=calls))
+                self.assertEqual(code, expected, text)
+                if expected:
+                    self.assertEqual(calls, [], "조각이 lint.json을 비워도 갈라진 지점의 규칙으로 빌드 전에 막는다")
+                    self.assertIn(CODE + ":1: [no-suppress]", text)
+
+    def test_a_broken_lint_rule_stops_without_counting_a_failed_attempt(self):
+        rule = {"id": "r", "why": "w", "globs": ["*.cs"], "pattern": "x", "message": "m", "bad": "y", "good": "z"}
+        with slice_repo() as (root, run):
+            write(root, ".agent-loop/lint.json", json.dumps({"rules": [rule]}))
+            run("add", "-A")
+            run("commit", "-qm", "rules")
+            run("update-ref", "refs/remotes/origin/loop/demo", "HEAD")
+            write(root, CODE, "class A { int x; }\n")
+            with self.assertRaises(SystemExit):
+                quiet(sc.check, root, is_test, fake_dotnet())
+            self.assertFalse(os.path.exists(sc.attempts_path(root, "task/demo-s1")))
+
     def test_after_the_budget_of_failures_it_stops_until_told_to_go_again(self):
         with slice_repo() as (root, _):
             write(root, NEW_TEST, TEST_SOURCE)

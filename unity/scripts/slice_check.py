@@ -8,6 +8,7 @@
 - 컴파일되고, 이 조각이 만들거나 고친 테스트와 지킴이 테스트(guards)가 통과한다. 실행 중 새 파일이 생기지 않는다.
 - 기존 테스트는 물러나는 테스트(retire)에 적힌 것만 고치거나 지운다. 지킴이는 건드리지 않는다.
 - 바꾸는 조각(kind=change)은 구현 전 코드에 테스트만 얹으면 실패하거나 컴파일되지 않는다(빨강에서 초록).
+- 더한 줄이 저장소의 줄 린트(.agent-loop/lint.json, lint_rules.py)에 걸리지 않는다. 예외는 그 규칙의 allow에만 있다.
 - 새 파일·타입이 모양 규칙(shape.py: 파일·타입·상속·폴더)을 지킨다. 이미 있던 에셋의 GUID를 바꾸지 않는다.
 - 같은 조각에서 BUDGET번 실패하면 더 돌리지 않는다. 판정을 받은 뒤 --again으로 다시 연다.
 
@@ -23,7 +24,10 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 줄 린트는 저장소 CI에 복사되는 템플릿 한 곳에 있다.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "templates", "github", "scripts"))
 import ensure_runner  # noqa: E402
+import lint_rules  # noqa: E402
 import shape  # noqa: E402
 import unity_tests  # noqa: E402
 
@@ -203,6 +207,26 @@ def changed_guids(root, fork, rows):
     return changed
 
 
+def lint_errors(root, fork, tree):
+    """이 조각이 더한 줄의 줄 린트 위반 보고 줄들. Unity를 띄우기 전에 본다.
+    규칙(과 그 예외)은 갈라진 지점의 lint.json을 읽는다. 조각이 lint.json을 고쳐 검사를 빠져나가지 못하게(CI가 기준 브랜치의 규칙을 읽는 것과 같다).
+    규칙 파일이 틀리면 조각의 잘못이 아니므로 실패 횟수에 세지 않고 멈춘다."""
+    listed = git("ls-tree", "--name-only", fork, "--", lint_rules.RULES_PATH, cwd=root)
+    try:
+        rules = lint_rules.parse_rules(git("show", f"{fork}:{lint_rules.RULES_PATH}", cwd=root)) if listed else []
+    except ValueError as error:
+        sys.exit(f"{error}. 조정 세션에 알린다(구현 세션은 lint.json을 고치지 않는다).")
+    if lint_rules.broken(rules):
+        sys.exit(f"줄 린트 규칙이 자기 예시를 맞히지 못한다: {', '.join(lint_rules.broken(rules))}. 조정 세션에 알린다(구현 세션은 lint.json을 고치지 않는다).")
+    # UTF-8이 아닌 소스 한 줄 때문에 검사가 죽지 않게 바이트로 받아 깨진 글자만 바꾼다.
+    diff = subprocess.run(["git", "-c", "core.quotepath=false", "diff", *lint_rules.DIFF_OPTIONS, fork, tree],
+                          cwd=root, capture_output=True, check=True).stdout.decode("utf-8", "replace")
+    report = lint_rules.report(lint_rules.violations(rules, lint_rules.added_lines(diff)))
+    if report:
+        report = [f"줄 린트 위반 {len(report)}건(교정된 안티패턴). 메시지대로 고친다. 정당한 예외라고 보면 멈추고 조정 세션에 알린다(예외는 사용자가 lint.json의 그 규칙 allow에 정한다):"] + report
+    return report
+
+
 def check(root, is_test, runner=subprocess.run, again=False, shape_config=None, assets_only=lambda paths: False):
     branch = git("branch", "--show-current", cwd=root)
     base = loop_base(root, branch)
@@ -233,6 +257,7 @@ def check(root, is_test, runner=subprocess.run, again=False, shape_config=None, 
     moved = changed_guids(root, fork, rows)
     if moved:
         lines.append(f"이미 있던 에셋의 GUID가 바뀌었다(참조가 끊긴다). .meta를 되돌린다: {', '.join(moved)}")
+    lines += lint_errors(root, fork, tree)
     excused = []
     if shape_config:  # 새 파일·타입의 모양 규칙(shape.py). Unity를 띄우기 전에 본다
         broken, excused = shape.slice_report(root, fork, rows, piece, shape_config, is_test)

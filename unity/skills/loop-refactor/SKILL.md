@@ -14,6 +14,7 @@ description: 이미 있는 Unity 코드를 모양 규칙에 맞게 정리하는 
 ```bash
 python -I "$L/shape.py" audit            # 프로젝트 전체에 모양 규칙을 건다. 규칙별 목록
 python -I "$L/shape.py" audit --json     # 조각으로 묶을 때 읽는다
+python -I .github/scripts/lint_rules.py audit [--json]   # 교정한 안티패턴(.agent-loop/lint.json)의 옛 위반. 규칙별 건수와 위치
 ```
 
 기계가 내는 목록이 출발점이다. LLM으로 코드를 훑어 고칠 곳을 찾지 않는다.
